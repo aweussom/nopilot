@@ -38,7 +38,7 @@ Things tried or considered and dropped, with the reason. Read before proposing a
 
 ## Streaming
 
-**Verdict:** dropped from the plan 2026-12-07, built 2026-12-08 as the setting `stream`, off by default. This entry stays for what was wrong in it.
+**Verdict:** dropped from the plan 2026-12-07, built 2026-12-08 as a setting, and the only way since the clean-up the same day (see "Switches nothing exercised"). This entry stays for what was wrong in it.
 
 **Why not, as written on 2026-12-07:** the tmux windows already show commands and output as they happen. Aider lost its cost figures when streaming [DOCUMENTED aider.chat caching page, via a summary], and the meter is the point of this harness.
 
@@ -54,8 +54,18 @@ Things tried or considered and dropped, with the reason. Read before proposing a
 
 ## Telling the model about `show`/`put` and `notes/`
 
-**Verdict:** taken out of `prompt.md`, 2026-12-07. `bin/show` and `bin/put` remain on the PATH.
+**Verdict:** taken out of `prompt.md`, 2026-12-07; `bin/show` and `bin/put` themselves removed 2026-12-08, never called in more than 150 attempts. They are in commit `13e5352`.
 
 **Why not:** no call to `put`, and no file in `notes/`, in more than 120 bench attempts with GPT-6 Luna and Claude Haiku 5.5 [OBSERVED 2026-12-07 by the bench session]. Their own Python edit scripts landed every time. GLM 5.4 used `put` once in a scratch run, correctly.
 
 **Would change the verdict:** a weaker model whose own edits fail and whose `put` edits land.
+
+## Switches nothing exercised
+
+**Verdict:** removed 2026-12-08 in one clean-up, after round nl8 held on `4a71b5d` (Luna 7 of 7, Haiku 7 of 7, no retries, no silent streams) [OBSERVED 2026-12-08 by the bench session]. All of it is in commit `4a71b5d`.
+
+**What went:** `stream = off` and the 900 s wait for a whole answer (every answer is streamed; the one setting left is `silence`, the seconds before a request is given up); `overlay = keep` (undo per turn does its job; `off` stays for machines without user namespaces); reading thinking from `reasoning_content` (no endpoint tried sends it); `bin/show` and `bin/put`; `prompts/d.md` and `prompts/e.md` (their sentences are in `prompt.md`); `tests/fake_endpoint.py` (could not answer a streamed request; `tests/test_undo.py` has its own scripted endpoint).
+
+**Why not:** a switch or fallback that no run exercises is not known to work, and reads as if it were. The bench session pointed at the backward compatibility; the owner's secondreader has the rule as its invariant 9.
+
+**Would change the verdict:** an endpoint that cannot stream, or one that sends its thinking under another name. Then that one thing comes back with the run that showed the need.

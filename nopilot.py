@@ -29,10 +29,10 @@ The section is chosen with NOPILOT_PROFILE, or with "profile" in the [default] s
   api         optional: "chat" (default) for /chat/completions, "responses" for OpenAI's /responses. OpenAI refuses
               function tools on /chat/completions for some models when reasoning is on, and names /responses.
               "copilot" goes through GitHub's Copilot SDK (sign in with "copilot login", or put a token in api_key; base_url is not used). The SDK gives a session that keeps the history itself, so with this api context.txt does not decide what is sent: steps are still written, the meter still runs, and the prompt leaves out its lines about context.txt.
-  overlay     "apply" (default), "keep" or "off". Unless off, commands see the project through an overlayfs whose
+  overlay     "apply" (default) or "off". Unless off, commands see the project through an overlayfs whose
               upper layer is in the ramdisk (/dev/shm), so the real files are untouched while the session runs.
               After every command the upper layer (only the changed files) is copied to snap/ in the session
-              directory, and before/ there shows the project as it is on disk, read-only. With "apply" the changes are written into the project every time the model stops and hands the word back, and what they replaced is kept in undo/, so the owner can take the latest turn back; every turn starts with an empty upper layer, so what the owner changed by hand in between is what the model sees. "keep" never writes: one upper layer for the whole session, left in the ramdisk, and the harness says where. Needs unprivileged user namespaces; inside, the user shows as root.
+              directory, and before/ there shows the project as it is on disk, read-only. With "apply" the changes are written into the project every time the model stops and hands the word back, and what they replaced is kept in undo/, so the owner can take the latest turn back; every turn starts with an empty upper layer, so what the owner changed by hand in between is what the model sees. Needs unprivileged user namespaces; inside, the user shows as root.
   python_env  the Python toolbox put on the model's PATH: a virtual environment with pytest, ruff, mypy, ipython and
               the like, made by setup-python.sh. Default ~/.local/share/nopilot/python; "off" leaves it out.
               A project's own environment (.venv or venv in the project, or the one active when the harness
@@ -43,9 +43,9 @@ The section is chosen with NOPILOT_PROFILE, or with "profile" in the [default] s
               not know, for example {"cache_control": {"type": "ephemeral"}} for Claude models on OpenRouter.
               Provider quirks live here, in the owner's file, and not in the code.
   confirm     optional: "on" asks the model once per turn, the first time it answers without calling the tool, to give its final answer again or to go on. For models that stop in the middle of the work: a local model's reasoning was split by the server so that the rest of it arrived as the answer, and the harness took it for the final one [OBSERVED 2026-12-08 by the bench session, GLM 5.3 Flash through Ollama]. Costs one request per turn. Off by default until it is measured. Not used with api = copilot, where the SDK decides when a turn is over.
-  stream      for api = chat and api = responses: "on" (default), "off", or a number of seconds. Unless off, the answer is read as it is written. The model's thinking is shown while it comes (on a terminal, and in transcript.log for tail -F), and a request is given up and tried again when nothing at all has arrived for that many seconds (180 unless a number is given), where a request that is not streamed is waited for up to 900 s whether or not anything is happening. The step stored and the meter are the same as without it. With api = responses OpenAI gives a summary of the thinking, not the thinking, and it is asked for only when streamed.
+  silence     optional, for api = chat and api = responses: the number of seconds, 180 unless given, after which a request is given up and sent again when nothing at all has arrived. Answers are always read as they are written, and the model's thinking is shown while it comes (on a terminal, and in transcript.log for tail -F). With api = responses OpenAI gives a summary of the thinking, not the thinking.
   pass_back   optional comma-separated extra fields of the model's message to send back to it, for example
-              reasoning_content. Steps always store the whole message; this only decides what is sent.
+              reasoning_details. Steps always store the whole message; this only decides what is sent.
 An environment variable NOPILOT_<KEY IN CAPITALS> overrides the file, so a benchmark runner can set the model.
 
 Usage:
@@ -83,7 +83,6 @@ import api_openai  # noqa: E402  (after the restart above, on purpose)
 ROOT = os.path.join(os.getcwd(), ".nopilot")
 LATEST = os.path.join(ROOT, "latest")
 STATE = STEPS = CONTEXT = METER = TRANSCRIPT = OUT = ""
-BIN = os.path.join(HERE, "bin")
 MAX_SENT_CHARS = 30000
 SENT_FIELDS = ("role", "content", "tool_calls", "tool_call_id")
 CONFIG = {}
@@ -94,6 +93,7 @@ TURN_STEP = 0
 TOOL_PATH = []
 TOOL_ENV = {}
 COPILOT = {}
+RUNNING = 0
 THINKING = False
 WISHLIST = os.path.expanduser("~/.local/share/nopilot/wishlist.txt")
 
@@ -130,7 +130,7 @@ def load_config():
     if profile and not parser.has_section(profile):
         sys.exit("nopilot: no section [%s] in %s" % (profile, path))
     config = {}
-    for key in ("base_url", "model", "api_key", "effort", "price", "max_steps", "prompt", "pass_back", "api", "overlay", "extra", "python_env", "confirm", "stream"):
+    for key in ("base_url", "model", "api_key", "effort", "price", "max_steps", "prompt", "pass_back", "api", "overlay", "extra", "python_env", "confirm", "silence"):
         from_file = parser.get(profile, key, fallback="") if profile else ""
         config[key] = os.environ.get("NOPILOT_" + key.upper(), from_file).strip()
     if not config["model"]:
@@ -140,11 +140,11 @@ def load_config():
     if config["confirm"] not in ("", "on", "off"):
         sys.exit("nopilot: confirm must be on or off, not %r" % config["confirm"])
     config["confirm"] = "" if config["confirm"] == "off" else config["confirm"]
-    if config["stream"] not in ("", "on", "off") and not config["stream"].isdigit():
-        sys.exit("nopilot: stream must be on, off or a number of seconds, not %r" % config["stream"])
-    config["stream"] = {"off": "", "on": "180", "": "180"}.get(config["stream"], config["stream"])
-    if config["overlay"] not in ("", "apply", "keep", "off"):
-        sys.exit("nopilot: overlay must be apply, keep or off, not %r" % config["overlay"])
+    if config["silence"] and not config["silence"].isdigit():
+        sys.exit("nopilot: silence must be a number of seconds, not %r" % config["silence"])
+    config["silence"] = config["silence"] or "180"
+    if config["overlay"] not in ("", "apply", "off"):
+        sys.exit("nopilot: overlay must be apply or off, not %r" % config["overlay"])
     config["overlay"] = {"": "apply", "off": ""}.get(config["overlay"], config["overlay"])
     if config["extra"]:
         try:
@@ -216,12 +216,10 @@ def open_layer():
 def open_turn(step_id):
     """Make an empty upper layer for the turn that starts with the owner's message in this step.
 
-    Why: a turn's changes are written into the project when it ends, so the next turn must start from the project as it is then, including what the owner changed by hand in between; an upper layer kept from the turn before would hide that. A process the model left running keeps the layer of the turn it was started in. state and lower are where overlay-enter.sh holds the real .nopilot and the real project while it mounts. With overlay = keep nothing is ever written to the project, so the first layer is used for the whole session.
+    Why: a turn's changes are written into the project when it ends, so the next turn must start from the project as it is then, including what the owner changed by hand in between; an upper layer kept from the turn before would hide that. A process the model left running keeps the layer of the turn it was started in. state and lower are where overlay-enter.sh holds the real .nopilot and the real project while it mounts.
     In: the step number of the owner's message. Out: nothing; TURN and TURN_STEP are set.
     """
     global TURN, TURN_STEP
-    if TURN and CONFIG["overlay"] == "keep":
-        return
     TURN = os.path.join(LAYER, "%04d" % step_id)
     TURN_STEP = step_id
     for name in ("upper", "work", "state", "lower"):
@@ -380,12 +378,9 @@ def undo_turn():
 def close_layer():
     """End the overlay when the session ends: apply a turn that was cut short, and empty the ramdisk.
 
-    Why: a session can end in the middle of a turn (the step limit, a runner's SIGTERM, an endpoint that gives up). What the model had changed by then is written into the project like a finished turn, with its undo. With overlay = keep nothing is written and the layer is left where the owner can read it.
+    Why: a session can end in the middle of a turn (the step limit, a runner's SIGTERM, an endpoint that gives up). What the model had changed by then is written into the project like a finished turn, with its undo.
     In: nothing. Out: nothing.
     """
-    if CONFIG["overlay"] == "keep":
-        print("nopilot: overlay = keep, the project is unchanged. This session's changes are in %s" % os.path.join(TURN, "upper"), file=sys.stderr)
-        return
     if TURN:
         close_turn()
     subprocess.run(["unshare", "-Ur", "rm", "-rf", LAYER], check=False)
@@ -531,16 +526,29 @@ def build_messages(system_prompt):
 def show_thinking(piece):
     """Write out one piece of the model's thinking while the answer is still coming.
 
-    Why: so the owner sees that the model is at work and what it is at: on the terminal when there is one, dimmed, and in transcript.log for tail -F. The thinking is not stored here; what the endpoint gives of it is in the step, like the rest of the answer.
+    Why: so the owner sees that the model is at work and what it is at: on the terminal when there is one, dimmed, and in transcript.log for tail -F. It is also written alone to thinking.log, which nopilot-tmux.sh shows in a pane of three lines above the chat; inside tmux it is therefore left out of the chat itself. The thinking is not stored here; what the endpoint gives of it is in the step, like the rest of the answer.
     In: text. Out: nothing.
     """
     global THINKING
     with open(TRANSCRIPT, "a", encoding="utf-8") as f:
         f.write(piece if THINKING else "\n===== thinking\n" + piece)
-    if sys.stdout.isatty():
+    with open(os.path.join(STATE, "thinking.log"), "a", encoding="utf-8") as f:
+        f.write(piece)
+    if sys.stdout.isatty() and not os.environ.get("TMUX"):
         sys.stdout.write("\033[2m" + piece + "\033[0m")
         sys.stdout.flush()
     THINKING = True
+
+
+def show_text(piece):
+    """Write out one piece of the answer's text while the rest is still coming.
+
+    Why: the owner reads the answer as it is written instead of waiting for all of it. Only stdout: transcript.log and the step get the whole text when it is whole.
+    In: text. Out: nothing.
+    """
+    end_thinking()
+    sys.stdout.write(piece)
+    sys.stdout.flush()
 
 
 def end_thinking():
@@ -548,7 +556,8 @@ def end_thinking():
     global THINKING
     if THINKING:
         append_line(TRANSCRIPT, "")
-        if sys.stdout.isatty():
+        append_line(os.path.join(STATE, "thinking.log"), "")
+        if sys.stdout.isatty() and not os.environ.get("TMUX"):
             print()
     THINKING = False
 
@@ -669,16 +678,19 @@ def run_bash(command, timeout_s, label):
     """
     started = time.time()
     full = os.path.join(OUT, label + ".txt")
-    environment = dict(os.environ, PATH=os.pathsep.join([BIN] + TOOL_PATH + [os.environ.get("PATH", "")]))
+    environment = dict(os.environ, PATH=os.pathsep.join(TOOL_PATH + [os.environ.get("PATH", "")]))
     environment.update(TOOL_ENV)
     argv = ["bash", "-c", command]
     turn = TURN
+    global RUNNING
     if CONFIG["overlay"]:
         argv = ["unshare", "-Urm", os.path.join(HERE, "overlay-enter.sh"), os.getcwd(), TURN, STATE] + argv
     with open(full, "wb") as sink:
         process = subprocess.Popen(argv, stdout=sink, stderr=subprocess.STDOUT,
                                    stdin=subprocess.DEVNULL, start_new_session=True, env=environment)
     LEFT_RUNNING.append(process.pid)
+    # RUNNING is the command being waited for, so the owner's Ctrl-C can stop it (interrupt_turn).
+    RUNNING = process.pid
     try:
         process.wait(timeout=timeout_s)
         status = "exit code %d" % process.returncode
@@ -686,6 +698,7 @@ def run_bash(command, timeout_s, label):
         os.killpg(process.pid, signal.SIGKILL)
         process.wait()
         status = "killed after %d s (the timeout you set)" % timeout_s
+    RUNNING = 0
     try:
         os.killpg(process.pid, 0)
     except ProcessLookupError:
@@ -721,6 +734,59 @@ def stop_left_running():
 def on_sigterm(number, frame):
     """Turn SIGTERM into an ordinary exit. Why: so stop_left_running runs when a runner's timeout ends the harness. In: signal arguments. Out: exits with 143."""
     sys.exit(143)
+
+
+def open_prompt():
+    """Make the line the owner types at, when there is a terminal to type on.
+
+    Why: prompt_toolkit instead of input(), for three things input() cannot do: a paste of many lines is one message and not one message per line, what was typed before is kept in .nopilot/history (a plain file, per project) and offered again, and a line under the prompt shows the model and the newest meter line (left out inside tmux, where nopilot-tmux.sh has put the meter in the status line, which is there while the model works too). Enter sends; Alt-Enter (or Esc, then Enter) starts a new line. It takes the terminal only while the owner types; everything the harness prints is plain output that scrolls like any other.
+    In: nothing. Out: the session, whose prompt(text) returns what the owner typed.
+    """
+    from prompt_toolkit import PromptSession
+    from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
+    from prompt_toolkit.completion import WordCompleter
+    from prompt_toolkit.history import FileHistory
+    from prompt_toolkit.key_binding import KeyBindings
+    keys = KeyBindings()
+
+    @keys.add("escape", "enter")
+    def new_line(event):
+        """Start a new line in the message instead of sending it. In: the key event. Out: nothing."""
+        event.current_buffer.insert_text("\n")
+
+    def newest_meter():
+        """Give the text for the line under the prompt. In: nothing. Out: the model's name and the last line of meter.log."""
+        last = ""
+        if os.path.exists(METER):
+            with open(METER, encoding="utf-8") as f:
+                last = (f.read().strip().splitlines() or [""])[-1]
+        return "%s  %s" % (CONFIG["model"], last)
+
+    return PromptSession(history=FileHistory(os.path.join(ROOT, "history")), auto_suggest=AutoSuggestFromHistory(),
+                         completer=WordCompleter(["/undo"], sentence=True), key_bindings=keys, bottom_toolbar=None if os.environ.get("TMUX") else newest_meter, reserve_space_for_menu=2)
+
+
+def interrupt_turn():
+    """Stop the turn at the owner's Ctrl-C and say so in the history.
+
+    Why: the owner must be able to stop a model that has set off in the wrong direction without ending the session. The command being waited for is killed with everything it started; processes the model left running earlier stay. The model's message that was under way is not in the steps, since a step is written when its commands are done, so the note tells the model that. The turn then ends like any other: its changes are written into the project, and /undo takes them back. Writing them and offering undo can be reversed either way; dropping them could not.
+    In: nothing. Out: nothing.
+    """
+    if RUNNING:
+        try:
+            os.killpg(RUNNING, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    end_thinking()
+    if COPILOT:
+        COPILOT["api"].abort()
+        COPILOT["done"].wait(timeout=30)
+        with COPILOT["lock"]:
+            copilot_save()
+    note = "[harness] the owner stopped you here with Ctrl-C. Your message that was under way, and the output of its commands, are not in the steps; what those commands had changed by then is in the project unless the owner undoes the turn. Wait for the owner's next message."
+    print("\nnopilot: stopped")
+    append_line(TRANSCRIPT, note)
+    save_step([{"role": "user", "content": note}])
 
 
 def meter_line(step_id, usage, totals, started):
@@ -803,13 +869,18 @@ def main():
     started = time.time()
     model_steps = 0
     undo_note = ""
+    # A person at a terminal gets the editing prompt. Lines piped in without -p (a script, the tests) are read one by one as they are.
+    typed = open_prompt() if not one_shot and sys.stdin.isatty() else None
 
     while True:
         if one_shot:
             user_text = sys.stdin.read()
         else:
             try:
-                user_text = input("\nnopilot> ")
+                user_text = typed.prompt("\nnopilot> ") if typed else input("\nnopilot> ")
+            except KeyboardInterrupt:
+                # Ctrl-C at the prompt drops what was typed; Ctrl-D ends the session.
+                continue
             except EOFError:
                 return
         if not user_text.strip():
@@ -830,66 +901,78 @@ def main():
 
         while CONFIG["api"] == "copilot":
             # The Copilot session does not read steps, so what an undo changed is sent with the owner's next message.
-            copilot_turn((undo_note + "\n\n" if undo_note else "") + user_text)
+            try:
+                copilot_turn((undo_note + "\n\n" if undo_note else "") + user_text)
+            except KeyboardInterrupt:
+                if one_shot:
+                    raise
+                interrupt_turn()
             undo_note = ""
             break
-        while CONFIG["api"] != "copilot":
-            if model_steps >= max_steps:
-                sys.exit("nopilot: stopped after NOPILOT_MAX_STEPS=%d model steps" % max_steps)
-            model_steps += 1
-            messages, problems = build_messages(system_prompt)
-            for problem in problems:
-                append_line(TRANSCRIPT, "[harness] " + problem)
-            answer = api_openai.send(CONFIG, messages, BASH_TOOL, show_thinking)
-            end_thinking()
-            calls = answer["calls"]
-            cut_short = answer["cut_short"]
-            upcoming = next_step_id()
-            meter = meter_line(upcoming, answer["usage"], totals, started)
-            append_line(METER, time.strftime("%H:%M:%S ") + meter)
-            if answer["text"]:
-                print(answer["text"])
-                append_line(TRANSCRIPT, "\n===== %04d model\n%s" % (upcoming, answer["text"]))
-            if not calls and cut_short:
-                note = "[harness] your answer was cut off at the output limit before it was finished. Continue in smaller pieces."
-                append_line(TRANSCRIPT, note)
-                save_step(answer["items"] + [{"role": "user", "content": note}])
-                continue
-            if not calls and not answer["text"].strip() and not sent_back_empty:
-                note = "[harness] your last turn had no answer and no command. Continue working, or give your final answer."
-                append_line(TRANSCRIPT, note)
-                save_step(answer["items"] + [{"role": "user", "content": note}])
-                sent_back_empty = True
-                continue
-            if not calls and CONFIG["confirm"] and not asked_to_confirm:
-                note = "[harness] you answered without calling the tool. If you are finished, give your final answer once more, complete. If you are not, continue working."
-                append_line(TRANSCRIPT, note)
-                save_step(answer["items"] + [{"role": "user", "content": note}])
-                asked_to_confirm = True
-                continue
-            if not calls:
-                save_step(answer["items"])
-                break
-            sent_back_empty = False
-            step_messages = list(answer["items"])
-            for index, (call_id, arguments_text) in enumerate(calls, start=1):
-                try:
-                    arguments = json.loads(arguments_text)
-                    command = arguments["command"]
-                    timeout_s = int(arguments.get("timeout_s", 120))
-                except (ValueError, KeyError, TypeError) as error:
-                    result = "[harness] the tool call could not be read (%s). Send JSON with command and timeout_s." % error
-                else:
-                    print("$ " + command)
-                    append_line(TRANSCRIPT, "\n===== %04d $ %s" % (upcoming, command))
-                    result = run_bash(command, timeout_s, "%04d-%d" % (upcoming, index))
-                    append_line(TRANSCRIPT, result[-4000:])
-                if cut_short:
-                    result += "\n[harness] your answer was cut off at the output limit; this call may be incomplete."
-                if index == len(calls):
-                    result += "\n[meter] " + meter
-                step_messages.append(answer["result_item"](call_id, result))
-            save_step(step_messages)
+        try:
+            while CONFIG["api"] != "copilot":
+                if model_steps >= max_steps:
+                    sys.exit("nopilot: stopped after NOPILOT_MAX_STEPS=%d model steps" % max_steps)
+                model_steps += 1
+                messages, problems = build_messages(system_prompt)
+                for problem in problems:
+                    append_line(TRANSCRIPT, "[harness] " + problem)
+                answer = api_openai.send(CONFIG, messages, BASH_TOOL, show_thinking, show_text)
+                end_thinking()
+                calls = answer["calls"]
+                cut_short = answer["cut_short"]
+                upcoming = next_step_id()
+                meter = meter_line(upcoming, answer["usage"], totals, started)
+                append_line(METER, time.strftime("%H:%M:%S ") + meter)
+                if answer["text"]:
+                    # The text itself was written piece by piece by show_text; this ends its last line.
+                    print()
+                    append_line(TRANSCRIPT, "\n===== %04d model\n%s" % (upcoming, answer["text"]))
+                if not calls and cut_short:
+                    note = "[harness] your answer was cut off at the output limit before it was finished. Continue in smaller pieces."
+                    append_line(TRANSCRIPT, note)
+                    save_step(answer["items"] + [{"role": "user", "content": note}])
+                    continue
+                if not calls and not answer["text"].strip() and not sent_back_empty:
+                    note = "[harness] your last turn had no answer and no command. Continue working, or give your final answer."
+                    append_line(TRANSCRIPT, note)
+                    save_step(answer["items"] + [{"role": "user", "content": note}])
+                    sent_back_empty = True
+                    continue
+                if not calls and CONFIG["confirm"] and not asked_to_confirm:
+                    note = "[harness] you answered without calling the tool. If you are finished, give your final answer once more, complete. If you are not, continue working."
+                    append_line(TRANSCRIPT, note)
+                    save_step(answer["items"] + [{"role": "user", "content": note}])
+                    asked_to_confirm = True
+                    continue
+                if not calls:
+                    save_step(answer["items"])
+                    break
+                sent_back_empty = False
+                step_messages = list(answer["items"])
+                for index, (call_id, arguments_text) in enumerate(calls, start=1):
+                    try:
+                        arguments = json.loads(arguments_text)
+                        command = arguments["command"]
+                        timeout_s = int(arguments.get("timeout_s", 120))
+                    except (ValueError, KeyError, TypeError) as error:
+                        result = "[harness] the tool call could not be read (%s). Send JSON with command and timeout_s." % error
+                    else:
+                        print("$ " + command)
+                        append_line(TRANSCRIPT, "\n===== %04d $ %s" % (upcoming, command))
+                        result = run_bash(command, timeout_s, "%04d-%d" % (upcoming, index))
+                        append_line(TRANSCRIPT, result[-4000:])
+                    if cut_short:
+                        result += "\n[harness] your answer was cut off at the output limit; this call may be incomplete."
+                    if index == len(calls):
+                        result += "\n[meter] " + meter
+                    step_messages.append(answer["result_item"](call_id, result))
+                save_step(step_messages)
+        except KeyboardInterrupt:
+            # Ctrl-C while the model works stops the turn and goes back to the prompt. With -p there is no prompt to go back to, and it ends the run as before.
+            if one_shot:
+                raise
+            interrupt_turn()
         if CONFIG["overlay"] == "apply":
             close_turn()
         if one_shot:

@@ -188,18 +188,6 @@ with open(os.path.join(project, "seen.txt"), encoding="utf-8") as f:
 with open(os.path.join(project, "seen-before.txt"), encoding="utf-8") as f:
     check("before/ is the project before this turn", f.read(), "edited between turns\n")
 
-# overlay = keep still writes nothing.
-project = make_project()
-start = tree(project)
-os.environ["NOPILOT_OVERLAY"] = "keep"
-output = nopilot(project, ["-p"], "task", ["echo changed > a.txt", None])
-del os.environ["NOPILOT_OVERLAY"]
-check("overlay = keep leaves the project alone", tree(project), start)
-kept = output.split("changes are in ")[-1].strip()
-check("overlay = keep says where the changes are", os.path.exists(os.path.join(kept, "a.txt")), True)
-# Only this test's own layer is removed. Other sessions, a bench round among them, have theirs in the same ramdisk directory.
-subprocess.run(["unshare", "-Ur", "rm", "-rf", os.path.dirname(os.path.dirname(kept))], check=False)
-
 # A process left running does not stop the turn from being applied, and is gone with its layer when the harness exits.
 project = make_project()
 nopilot(project, ["-p"], "task", ["sleep 300 & echo changed > a.txt", None])
@@ -231,16 +219,11 @@ project = make_project()
 nopilot(project, ["-p"], "task", [{"say": "thinking that leaked into the answer"}, "echo never > a.txt"])
 check("without confirm the first answer ends the turn", len(SCRIPT), 1)
 
-# stream is the default, so every case above was streamed. Here: the pieces become the same step and the same commands as an answer read whole, and the meter keeps its numbers.
+# Every answer is streamed. Here: the pieces become one whole stored message, and the meter keeps its numbers.
 project = make_project()
-os.environ["NOPILOT_STREAM"] = "off"
-nopilot(project, ["-p"], "task", [TURN_ONE, None])
-check("stream = off: an answer read whole changes the project the same way", tree(project), after_one)
-project = make_project()
-start = tree(project)
-os.environ["NOPILOT_STREAM"] = "on"
-nopilot(project, ["-p"], "task", [TURN_ONE, None])
-check("a streamed turn changes the project as a whole one does", tree(project), after_one)
+output = nopilot(project, ["-p"], "task", [TURN_ONE, None])
+check("a streamed turn changes the project", tree(project), after_one)
+check("the answer's text, sent in two pieces, is printed once and whole", output.count("done\n"), 1)
 with open(os.path.join(project, ".nopilot", "latest", "steps", "0002.json"), encoding="utf-8") as f:
     stored = json.load(f)["messages"][0]
 check("the stored message is whole", (stored.get("reasoning"), json.loads(stored["tool_calls"][0]["function"]["arguments"])["command"]), ("thinking", TURN_ONE))
@@ -251,10 +234,10 @@ with open(os.path.join(project, ".nopilot", "latest", "transcript.log"), encodin
 
 # A stream that goes silent is given up after the limit and the request is sent again.
 project = make_project()
-os.environ["NOPILOT_STREAM"] = "2"
+os.environ["NOPILOT_SILENCE"] = "2"
 began = time.time()
 output = nopilot(project, ["-p"], "task", ["stall", "echo changed > a.txt", None])
-del os.environ["NOPILOT_STREAM"]
+del os.environ["NOPILOT_SILENCE"]
 with open(os.path.join(project, "a.txt"), encoding="utf-8") as f:
     check("a silent stream is given up and asked again", f.read(), "changed\n")
 check("and that is said on stderr", "no answer from the endpoint" in output, True)

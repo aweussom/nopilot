@@ -28,7 +28,9 @@ cd <project>
 
 What is different with this api: Copilot gives a session that keeps the history itself, so `context.txt` does not decide what is sent, and the prompt leaves out its lines about it. Steps, `out/`, the meter, the overlay with `snap/` and undo, and `-c` (which resumes the same Copilot session) work as with the other apis. The meter's price is Copilot's own figure per call. The SDK prints tracebacks of its own on stderr when a session is ended with SIGTERM; the harness still exits 143 with the changes applied.
 
-The model runs commands as you. By default they see the project through an overlayfs with its changes in the ramdisk: the real files are untouched while the model works and get the changes each time it stops and hands the word back to you, deletions included. What a turn replaced or deleted is kept in `undo/` in the session directory: `/undo` at the `nopilot>` prompt, or `nopilot.py --undo` from the shell, takes the latest turn back, and once more takes the one before. A file you have changed yourself since the turn is left as it is and named. What you change between two messages is what the model sees next. `overlay = keep` (or `NOPILOT_OVERLAY=keep`) leaves them untouched and prints where the changes are; `overlay = off` runs straight in the project. Every command's changed files (within its turn) are also copied to `snap/` in the session directory. This protects the project directory only: the model can still write anywhere else you can. A session ended with SIGKILL in the middle of a turn leaves that turn's changes in `/dev/shm/nopilot-<uid>/`, unapplied.
+The model runs commands as you. By default they see the project through an overlayfs with its changes in the ramdisk: the real files are untouched while the model works and get the changes each time it stops and hands the word back to you, deletions included. What a turn replaced or deleted is kept in `undo/` in the session directory: `/undo` at the `nopilot>` prompt, or `nopilot.py --undo` from the shell, takes the latest turn back, and once more takes the one before. A file you have changed yourself since the turn is left as it is and named. What you change between two messages is what the model sees next. `overlay = off` runs straight in the project. Every command's changed files (within its turn) are also copied to `snap/` in the session directory. This protects the project directory only: the model can still write anywhere else you can. A session ended with SIGKILL in the middle of a turn leaves that turn's changes in `/dev/shm/nopilot-<uid>/`, unapplied.
+
+At a terminal the `nopilot>` prompt takes a paste of many lines as one message. Enter sends, Alt-Enter starts a new line, the arrow keys and Ctrl-R go through `.nopilot/history`, Ctrl-C drops what is typed and Ctrl-D ends the session. Ctrl-C while the model works stops the turn, kills the command that is running and goes back to the prompt; what the turn had changed is in the project, and `/undo` takes it back. The line under the prompt shows the model and the newest meter line; `nopilot-tmux.sh` shows the same in tmux's status line, also while the model works.
 
 ## State
 
@@ -41,6 +43,7 @@ Each start makes a new session directory, `.nopilot/sessions/<date>-<time>-<mill
 | `snap/NNNN-N/` | The files the model had changed in the turn by the end of that command. |
 | `undo/NNNN/` | For the turn that began at step NNNN: `manifest.json` (what was written), `files/` (what it replaced), `undone.txt` once taken back. |
 | `before/` | Empty on disk. Inside a command it shows the project as it is on disk, which is as it was before the turn, read-only. |
+| `thinking.log` | The model's thinking alone, as it came. `nopilot-tmux.sh` shows it in a pane of three lines above the chat. |
 | `out/` | Whole output of every command, one file per call. A process left running keeps writing there. |
 | `meter.log` | One line per request: context size, cached tokens, session totals. |
 | `transcript.log` | Commands and answers, for `tail -F`. |
@@ -49,12 +52,8 @@ Each start makes a new session directory, `.nopilot/sessions/<date>-<time>-<mill
 
 `./setup-python.sh` makes a virtual environment in `~/.local/share/nopilot/python` with what `python-tools.txt` lists (pytest, ruff, mypy, ipython, profilers, a few common libraries) and the harness puts it on the model's PATH, so `python` and `pytest` exist. Run the script again after editing the list. A project's own `.venv` or `venv`, or the environment active when the harness starts, comes before the toolbox. The prompt names the list, and asks the model to note what it missed in `~/.local/share/nopilot/wishlist.txt`. `python_env = off` leaves the toolbox out.
 
-## Commands for the model
-
-`bin/` is put first on the model's PATH. The prompt does not mention these two at present: in more than 120 bench attempts GPT-6 Luna and Claude Haiku 5.5 never called them. They stay for trials with weaker models. `show FILE [FIRST-LAST]` prints each line as `NUMBER:HASH|text`, where the hash is the first three hex characters of the line's MD5. `put FILE NUMBER:HASH <<'EOF'` replaces that line or range with the heredoc (`-a` inserts after, `-d` deletes) and refuses when the hash no longer matches. Both work for a person too.
-
 ## Test without a model
 
-`tests/fake_endpoint.py <port> <dir>` answers with a fixed script (a context edit, a timeout with a bad `context.txt` line, a process left running, a `show`/`put` edit, an answer cut at the output limit, a final answer) and saves each request body.
+`tests/test_undo.py` runs the harness against a scripted endpoint of its own: turns, undo, empty answers, `confirm`, the stream and its silence limit. A few seconds, no model.
 
 `TODO.md` has the plan, `TODONT.md` what was dropped and why, `CLAUDE.md` the rules for working on the code.

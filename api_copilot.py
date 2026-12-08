@@ -83,8 +83,8 @@ def send(text):
 
 
 def abort():
-    """Ask the session to stop what it is doing, from the SDK's own thread. Why: the step limit. In: nothing. Out: nothing."""
-    STATE["loop"].create_task(STATE["session"].abort())
+    """Ask the session to stop what it is doing, without waiting for it. Why: the step limit (called on the SDK's own thread) and the owner's Ctrl-C (called on the main thread). In: nothing. Out: nothing."""
+    asyncio.run_coroutine_threadsafe(STATE["session"].abort(), STATE["loop"])
 
 
 def stop():

@@ -10,8 +10,8 @@ base_url = http://127.0.0.1:11434/v1
 model = deepseek-v4.1-flash:cloud
 # confirm = on asks the model once per turn whether an answer without a command is its final one. For local models that stop in the middle of the work.
 # confirm = on
-# Answers are streamed: the model's thinking is shown while it comes, and a request is given up when nothing has arrived for 180 s. stream = 60 makes that 60 s; stream = off waits for the whole answer, up to 900 s.
-# stream = off
+# A request is given up and sent again when nothing has arrived for 180 s. silence = 60 makes that 60 s.
+# silence = 60
 
 [openai]
 base_url = https://api.openai.com/v1
