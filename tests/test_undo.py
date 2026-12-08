@@ -38,7 +38,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_response(200)
             self.send_header("Content-Type", "text/event-stream")
             self.end_headers()
-            self.wfile.write(b'data: {"choices": [{"delta": {"role": "assistant", "reasoning": "hm"}}]}\n\n')
+            self.wfile.write(b'data: {"id": "c1", "object": "chat.completion.chunk", "created": 1, "model": "scripted", "choices": [{"index": 0, "delta": {"role": "assistant", "reasoning": "hm"}}]}\n\n')
             self.wfile.flush()
             time.sleep(6)
             return
@@ -56,9 +56,10 @@ class Handler(BaseHTTPRequestHandler):
                 arguments = call["function"]["arguments"]
                 pieces.append({"tool_calls": [{"index": 0, "id": call["id"], "type": "function", "function": {"name": "bash", "arguments": arguments[:7]}}]})
                 pieces.append({"tool_calls": [{"index": 0, "function": {"arguments": arguments[7:]}}]})
-            lines = ["data: " + json.dumps({"choices": [{"delta": piece}]}) for piece in pieces]
-            lines.append("data: " + json.dumps({"choices": [{"delta": {}, "finish_reason": "stop"}]}))
-            lines.append("data: " + json.dumps({"choices": [], "usage": {"prompt_tokens": 11, "completion_tokens": 7}}))
+            head = {"id": "c1", "object": "chat.completion.chunk", "created": 1, "model": "scripted"}
+            lines = ["data: " + json.dumps(dict(head, choices=[{"index": 0, "delta": piece}])) for piece in pieces]
+            lines.append("data: " + json.dumps(dict(head, choices=[{"index": 0, "delta": {}, "finish_reason": "stop"}])))
+            lines.append("data: " + json.dumps(dict(head, choices=[], usage={"prompt_tokens": 11, "completion_tokens": 7, "total_tokens": 18})))
             lines.append("data: [DONE]")
             body = ("\n\n".join(lines) + "\n\n").encode("utf-8")
             self.send_response(200)
@@ -111,7 +112,7 @@ def tree(project):
 def nopilot(project, arguments, stdin_text, script):
     """Run the harness once in the project. Why: every case does this. In: path, argv, stdin, the commands. Out: its output."""
     SCRIPT[:] = script
-    environment = dict(os.environ, HOME=project + "-home", NOPILOT_BASE_URL="http://127.0.0.1:%d/v1" % PORT, NOPILOT_MODEL="scripted")
+    environment = dict(os.environ, HOME=project + "-home", NOPILOT_HARNESS_ENV=os.environ.get("NOPILOT_HARNESS_ENV") or os.path.expanduser("~/.local/share/nopilot/harness"), NOPILOT_BASE_URL="http://127.0.0.1:%d/v1" % PORT, NOPILOT_MODEL="scripted")
     done = subprocess.run([sys.executable, NOPILOT] + arguments, cwd=project, input=stdin_text, capture_output=True, text=True, encoding="utf-8", env=environment, timeout=120)
     if done.returncode != 0:
         FAILED.append("nopilot.py %s exited %d: %s" % (arguments, done.returncode, done.stderr[-500:]))
@@ -230,7 +231,11 @@ project = make_project()
 nopilot(project, ["-p"], "task", [{"say": "thinking that leaked into the answer"}, "echo never > a.txt"])
 check("without confirm the first answer ends the turn", len(SCRIPT), 1)
 
-# stream: the pieces of a streamed answer become the same step and the same commands, and the meter keeps its numbers.
+# stream is the default, so every case above was streamed. Here: the pieces become the same step and the same commands as an answer read whole, and the meter keeps its numbers.
+project = make_project()
+os.environ["NOPILOT_STREAM"] = "off"
+nopilot(project, ["-p"], "task", [TURN_ONE, None])
+check("stream = off: an answer read whole changes the project the same way", tree(project), after_one)
 project = make_project()
 start = tree(project)
 os.environ["NOPILOT_STREAM"] = "on"

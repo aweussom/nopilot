@@ -28,7 +28,7 @@ The section is chosen with NOPILOT_PROFILE, or with "profile" in the [default] s
   prompt      optional path to a system prompt used instead of prompt.md, so a bench can compare wordings
   api         optional: "chat" (default) for /chat/completions, "responses" for OpenAI's /responses. OpenAI refuses
               function tools on /chat/completions for some models when reasoning is on, and names /responses.
-              "copilot" goes through GitHub's Copilot SDK (setup-copilot.sh installs it; sign in with "copilot login", or put a token in api_key; base_url is not used). The SDK gives a session that keeps the history itself, so with this api context.txt does not decide what is sent: steps are still written, the meter still runs, and the prompt leaves out its lines about context.txt.
+              "copilot" goes through GitHub's Copilot SDK (sign in with "copilot login", or put a token in api_key; base_url is not used). The SDK gives a session that keeps the history itself, so with this api context.txt does not decide what is sent: steps are still written, the meter still runs, and the prompt leaves out its lines about context.txt.
   overlay     "apply" (default), "keep" or "off". Unless off, commands see the project through an overlayfs whose
               upper layer is in the ramdisk (/dev/shm), so the real files are untouched while the session runs.
               After every command the upper layer (only the changed files) is copied to snap/ in the session
@@ -43,7 +43,7 @@ The section is chosen with NOPILOT_PROFILE, or with "profile" in the [default] s
               not know, for example {"cache_control": {"type": "ephemeral"}} for Claude models on OpenRouter.
               Provider quirks live here, in the owner's file, and not in the code.
   confirm     optional: "on" asks the model once per turn, the first time it answers without calling the tool, to give its final answer again or to go on. For models that stop in the middle of the work: a local model's reasoning was split by the server so that the rest of it arrived as the answer, and the harness took it for the final one [OBSERVED 2026-12-08 by the bench session, GLM 5.3 Flash through Ollama]. Costs one request per turn. Off by default until it is measured. Not used with api = copilot, where the SDK decides when a turn is over.
-  stream      optional, for api = chat: "on", or a number of seconds. The answer is then read as it is written. The model's thinking is shown while it comes (on a terminal, and in transcript.log for tail -F), and a request is given up and tried again when nothing at all has arrived for that many seconds (180 with "on"), where a request that is not streamed is waited for up to 900 s whether or not anything is happening. The step stored and the meter are the same as without it.
+  stream      for api = chat and api = responses: "on" (default), "off", or a number of seconds. Unless off, the answer is read as it is written. The model's thinking is shown while it comes (on a terminal, and in transcript.log for tail -F), and a request is given up and tried again when nothing at all has arrived for that many seconds (180 unless a number is given), where a request that is not streamed is waited for up to 900 s whether or not anything is happening. The step stored and the meter are the same as without it. With api = responses OpenAI gives a summary of the thinking, not the thinking, and it is asked for only when streamed.
   pass_back   optional comma-separated extra fields of the model's message to send back to it, for example
               reasoning_content. Steps always store the whole message; this only decides what is sent.
 An environment variable NOPILOT_<KEY IN CAPITALS> overrides the file, so a benchmark runner can set the model.
@@ -62,8 +62,7 @@ import signal
 import subprocess
 import sys
 import time
-import urllib.error
-import urllib.request
+import threading
 import glob
 import shutil
 import stat
@@ -74,6 +73,13 @@ for s in (sys.stdout, sys.stderr):
     s.reconfigure(encoding="utf-8", errors="replace")
 
 HERE = os.path.dirname(os.path.abspath(__file__))
+# The packages the harness talks to models through live in their own environment (setup-harness.sh). The harness starts itself again with that Python, before anything else is done, so the first start can be with any python3.
+HARNESS_ENV = os.environ.get("NOPILOT_HARNESS_ENV") or os.path.expanduser("~/.local/share/nopilot/harness")
+if os.path.realpath(sys.prefix) != os.path.realpath(HARNESS_ENV):
+    if not os.path.exists(os.path.join(HARNESS_ENV, "bin", "python")):
+        sys.exit("nopilot: the harness needs its own Python environment. Run %s once." % os.path.join(HERE, "setup-harness.sh"))
+    os.execv(os.path.join(HARNESS_ENV, "bin", "python"), [os.path.join(HARNESS_ENV, "bin", "python"), os.path.abspath(__file__)] + sys.argv[1:])
+import api_openai  # noqa: E402  (after the restart above, on purpose)
 ROOT = os.path.join(os.getcwd(), ".nopilot")
 LATEST = os.path.join(ROOT, "latest")
 STATE = STEPS = CONTEXT = METER = TRANSCRIPT = OUT = ""
@@ -88,6 +94,7 @@ TURN_STEP = 0
 TOOL_PATH = []
 TOOL_ENV = {}
 COPILOT = {}
+THINKING = False
 WISHLIST = os.path.expanduser("~/.local/share/nopilot/wishlist.txt")
 
 BASH_TOOL = {
@@ -135,7 +142,7 @@ def load_config():
     config["confirm"] = "" if config["confirm"] == "off" else config["confirm"]
     if config["stream"] not in ("", "on", "off") and not config["stream"].isdigit():
         sys.exit("nopilot: stream must be on, off or a number of seconds, not %r" % config["stream"])
-    config["stream"] = {"off": "", "on": "180"}.get(config["stream"], config["stream"])
+    config["stream"] = {"off": "", "on": "180", "": "180"}.get(config["stream"], config["stream"])
     if config["overlay"] not in ("", "apply", "keep", "off"):
         sys.exit("nopilot: overlay must be apply, keep or off, not %r" % config["overlay"])
     config["overlay"] = {"": "apply", "off": ""}.get(config["overlay"], config["overlay"])
@@ -521,204 +528,55 @@ def build_messages(system_prompt):
     return messages, problems
 
 
-def call_model(messages):
-    """Send one request, in the form the configured api wants, and return the parsed answer.
+def show_thinking(piece):
+    """Write out one piece of the model's thinking while the answer is still coming.
 
-    Why: plain urllib, so the harness has no packages to install. Rate limits, server errors and failed
-    connections are retried three times; anything else stops the run with the server's own words. With stream set, a silence longer than the limit counts as a failed connection, and what had arrived of that answer is dropped.
-    With api = responses the request is stateless (store false, encrypted reasoning included), so that
-    context.txt and not the provider's stored conversation decides what the model sees.
-    In: message list, the system prompt first. Out: the response as a dict.
+    Why: so the owner sees that the model is at work and what it is at: on the terminal when there is one, dimmed, and in transcript.log for tail -F. The thinking is not stored here; what the endpoint gives of it is in the step, like the rest of the answer.
+    In: text. Out: nothing.
     """
-    if CONFIG["api"] == "responses":
-        tool = dict(BASH_TOOL["function"], type="function")
-        body = {"model": CONFIG["model"], "instructions": messages[0]["content"], "input": messages[1:],
-                "tools": [tool], "store": False, "include": ["reasoning.encrypted_content"]}
-        if CONFIG["effort"]:
-            body["reasoning"] = {"effort": CONFIG["effort"]}
-        url = CONFIG["base_url"].rstrip("/") + "/responses"
-    else:
-        body = {"model": CONFIG["model"], "messages": messages, "tools": [BASH_TOOL]}
-        if CONFIG["effort"]:
-            body["reasoning_effort"] = CONFIG["effort"]
-        url = CONFIG["base_url"].rstrip("/") + "/chat/completions"
-    if CONFIG["extra"]:
-        body.update(json.loads(CONFIG["extra"]))
-    streamed = bool(CONFIG["stream"]) and CONFIG["api"] != "responses"
-    if streamed:
-        body["stream"] = True
-        body["stream_options"] = {"include_usage": True}
-    # The timeout is per read. For a whole answer that is the wait for all of it; for a streamed one it is the longest silence allowed.
-    wait = int(CONFIG["stream"]) if streamed else 900
-    key = CONFIG["api_key"]
-    request = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), method="POST")
-    request.add_header("Content-Type", "application/json")
-    if key:
-        request.add_header("Authorization", "Bearer " + key)
-    for attempt in (1, 2, 3, 4):
-        try:
-            with urllib.request.urlopen(request, timeout=wait) as response:
-                if streamed:
-                    return read_stream(response)
-                return json.loads(response.read().decode("utf-8"))
-        except urllib.error.HTTPError as error:
-            text = error.read().decode("utf-8", errors="replace")
-            if error.code not in (429, 500, 502, 503, 529) or attempt == 4:
-                sys.exit("nopilot: the endpoint answered %d: %s" % (error.code, text[:2000]))
-            print("nopilot: endpoint answered %d, waiting %d s" % (error.code, 15 * attempt), file=sys.stderr)
-            time.sleep(15 * attempt)
-        except (urllib.error.URLError, OSError) as error:
-            if attempt == 4:
-                sys.exit("nopilot: no answer from %s: %s" % (url, error))
-            print("nopilot: no answer from the endpoint (%s), waiting %d s" % (error, 15 * attempt), file=sys.stderr)
-            time.sleep(15 * attempt)
+    global THINKING
+    with open(TRANSCRIPT, "a", encoding="utf-8") as f:
+        f.write(piece if THINKING else "\n===== thinking\n" + piece)
+    if sys.stdout.isatty():
+        sys.stdout.write("\033[2m" + piece + "\033[0m")
+        sys.stdout.flush()
+    THINKING = True
 
 
-def merge_delta(whole, delta):
-    """Add one piece of a streamed message to what has been gathered so far.
-
-    Why: a streamed answer comes as many small dicts shaped like the whole message. Text grows by being joined; everything else (ids, names, types, signatures) is given once, or repeated unchanged, and is set. Lists hold tool calls or reasoning details whose pieces say which entry they belong to with "index". The result must be exactly the message a request that is not streamed would have given, because it is stored and sent back.
-    In: the dict gathered so far (changed in place), one delta. Out: nothing.
-    """
-    for key, value in delta.items():
-        if value is None:
-            continue
-        if isinstance(value, str) and key in ("content", "reasoning", "reasoning_content", "arguments", "text", "summary", "data"):
-            whole[key] = (whole.get(key) or "") + value
-        elif isinstance(value, dict):
-            whole.setdefault(key, {})
-            merge_delta(whole[key], value)
-        elif isinstance(value, list) and value and all(isinstance(entry, dict) for entry in value):
-            entries = whole.setdefault(key, [])
-            for entry in value:
-                index = entry.get("index", len(entries) - 1 if entries else 0)
-                while len(entries) <= index:
-                    entries.append({})
-                merge_delta(entries[index], entry)
-        else:
-            whole[key] = value
-
-
-def read_stream(response):
-    """Read a streamed chat answer to its end and give it in the form of one that was not streamed.
-
-    Why: so the rest of the harness does not know the difference. While reading, the model's thinking is written out as it comes: to the terminal when there is one, and to transcript.log, so the owner sees that the model is at work and what it is at. The answer's own text is printed by the loop when it is whole, as before. The usage comes in the last piece, because the request asks for it; that keeps the meter.
-    In: the open HTTP response. Out: dict with choices (one message, finish_reason) and usage.
-    """
-    message = {}
-    finish_reason = None
-    usage = {}
-    thinking_shown = False
-    show = sys.stdout.isatty()
-    for raw in response:
-        line = raw.decode("utf-8", errors="replace").strip()
-        if not line.startswith("data:") or line == "data: [DONE]":
-            continue
-        chunk = json.loads(line[5:])
-        if chunk.get("error"):
-            sys.exit("nopilot: the endpoint reported an error in the middle of an answer: %s" % json.dumps(chunk["error"])[:2000])
-        if chunk.get("usage"):
-            usage = chunk["usage"]
-        for choice in chunk.get("choices") or []:
-            delta = choice.get("delta") or {}
-            thinking = delta.get("reasoning") or delta.get("reasoning_content") or ""
-            if thinking:
-                with open(TRANSCRIPT, "a", encoding="utf-8") as f:
-                    f.write(thinking if thinking_shown else "\n===== thinking\n" + thinking)
-                if show:
-                    sys.stdout.write("\033[2m" + thinking + "\033[0m")
-                    sys.stdout.flush()
-                thinking_shown = True
-            merge_delta(message, delta)
-            finish_reason = choice.get("finish_reason") or finish_reason
-    if thinking_shown:
+def end_thinking():
+    """Close the block of thinking, if one was written. Why: the answer starts on its own line. In: nothing. Out: nothing."""
+    global THINKING
+    if THINKING:
         append_line(TRANSCRIPT, "")
-        if show:
+        if sys.stdout.isatty():
             print()
-    return {"choices": [{"message": message, "finish_reason": finish_reason}], "usage": usage}
-
-
-def read_answer(response):
-    """Bring the answer of either api into one form for the loop.
-
-    Why: the two endpoints say the same things with different names. The loop needs the text, the bash calls,
-    whether the answer was cut at the output limit, and the token counts; the step file needs the model's own
-    items exactly as they came, so they can be sent back unchanged.
-    In: the response dict. Out: dict with items (to store), text, calls (list of (id, arguments as JSON text)),
-    cut_short, usage (in the chat api's names, which meter_line reads), result_item (function making the item
-    that carries a command's output back).
-    """
-    if CONFIG["api"] == "responses":
-        if "output" not in response:
-            sys.exit("nopilot: the endpoint sent no output: %s" % json.dumps(response)[:2000])
-        items = response["output"]
-        texts = [part.get("text", "") for item in items if item.get("type") == "message"
-                 for part in item.get("content") or [] if part.get("type") == "output_text"]
-        calls = [(item["call_id"], item.get("arguments", "")) for item in items if item.get("type") == "function_call"]
-        used = response.get("usage") or {}
-        usage = {"prompt_tokens": used.get("input_tokens", 0), "completion_tokens": used.get("output_tokens", 0),
-                 "prompt_tokens_details": {"cached_tokens": (used.get("input_tokens_details") or {}).get("cached_tokens", 0)}}
-        cut_short = (response.get("incomplete_details") or {}).get("reason") == "max_output_tokens"
-        return {"items": items, "text": "\n".join(texts), "calls": calls, "cut_short": cut_short, "usage": usage,
-                "result_item": lambda call_id, text: {"type": "function_call_output", "call_id": call_id, "output": text}}
-    if not response.get("choices"):
-        sys.exit("nopilot: the endpoint sent no choices: %s" % json.dumps(response)[:2000])
-    kept = dict(response["choices"][0]["message"])
-    kept["role"] = "assistant"
-    kept["content"] = kept.get("content") or ""
-    if not kept.get("tool_calls"):
-        kept.pop("tool_calls", None)
-    calls = [(call["id"], (call.get("function") or {}).get("arguments", "")) for call in kept.get("tool_calls") or []]
-    cut_short = response["choices"][0].get("finish_reason") == "length"
-    return {"items": [kept], "text": kept["content"], "calls": calls, "cut_short": cut_short,
-            "usage": response.get("usage") or {},
-            "result_item": lambda call_id, text: {"role": "tool", "tool_call_id": call_id, "content": text}}
-
-
-def copilot_wait(work):
-    """Run one piece of the SDK's asynchronous work and wait for it.
-
-    Why: the SDK is asyncio and the harness is not. The SDK's loop runs in its own thread for the whole session, as in the owner's cuckoos-nest bridge, so its events keep flowing while the main thread waits for the owner at the prompt.
-    In: a coroutine. Out: what it returns.
-    """
-    import asyncio
-    return asyncio.run_coroutine_threadsafe(work, COPILOT["loop"]).result()
+    THINKING = False
 
 
 def copilot_start(system_prompt, continue_latest):
-    """Start the Copilot client and open this session's Copilot session.
+    """Open this session's Copilot session, or resume it with -c.
 
-    Why: Copilot hands out agent sessions, not single model calls. Three options make a session behave like a bare model: our system prompt replaces Copilot's, only the tools we declare are available (so none of Copilot's own run; our bash is declared as replacing Copilot's built-in tool of that name, which the runtime otherwise refuses), and Copilot's instructions and skills are left out [DOCUMENTED cuckoos-nest README and bridge.py, read 2026-12-08]. bash is declared with a handler, so the SDK calls copilot_bash itself and feeds the result to the model. The session's id is kept in copilot-session.txt, so -c can resume the same session with its history.
-    In: the system prompt, True when -c was given. Out: nothing; COPILOT holds loop, client and session.
+    Why: with api = copilot the session keeps the history and runs the loop; api_copilot.py holds everything about the SDK and hands over plain events. The session's id is kept in copilot-session.txt, so -c resumes the same session with its history.
+    In: the system prompt, True when -c was given. Out: nothing; COPILOT holds the state of the turn.
     """
-    import asyncio
-    import threading
-    from copilot import CopilotClient, Tool, ToolSet
-    COPILOT.update({"loop": asyncio.new_event_loop(), "step": [], "step_id": 0, "calls": 0, "model_steps": 0, "meter": "", "error": "",
-                    "totals": {"prompt": 0, "cached": 0, "completion": 0}, "started": time.time(), "done": threading.Event()})
-    threading.Thread(target=COPILOT["loop"].run_forever, daemon=True).start()
-    COPILOT["client"] = CopilotClient(working_directory=os.getcwd(), github_token=CONFIG["api_key"] or None, log_level="error")
-    copilot_wait(COPILOT["client"].start())
-    tool = Tool(name="bash", description=BASH_TOOL["function"]["description"], parameters=BASH_TOOL["function"]["parameters"],
-                handler=copilot_bash, skip_permission=True, overrides_built_in_tool=True)
-    options = {"model": CONFIG["model"], "tools": [tool], "available_tools": ToolSet().add_custom("*"),
-               "system_message": {"mode": "replace", "content": system_prompt}, "skip_custom_instructions": True,
-               "enable_skills": False, "on_event": copilot_event}
-    if CONFIG["effort"]:
-        options["reasoning_effort"] = CONFIG["effort"]
+    import api_copilot
+    COPILOT.update({"api": api_copilot, "step": [], "step_id": 0, "calls": 0, "model_steps": 0, "meter": "", "error": "",
+                    "totals": {"prompt": 0, "cached": 0, "completion": 0}, "started": time.time(),
+                    "done": threading.Event(), "lock": threading.Lock()})
     id_file = os.path.join(STATE, "copilot-session.txt")
+    session_id = ""
     if continue_latest and os.path.exists(id_file):
         with open(id_file, encoding="utf-8") as f:
-            COPILOT["session"] = copilot_wait(COPILOT["client"].resume_session(f.read().strip(), **options))
-    else:
-        COPILOT["session"] = copilot_wait(COPILOT["client"].create_session(**options))
-        write_atomic(id_file, COPILOT["session"].session_id + "\n")
+            session_id = f.read().strip()
+    new_id = api_copilot.start(CONFIG, system_prompt, BASH_TOOL, session_id, copilot_event, copilot_bash)
+    if not session_id:
+        write_atomic(id_file, new_id + "\n")
 
 
 def copilot_save():
     """Write the step that is being gathered, if there is one.
 
-    Why: a step is the model's message with the answers to its tool calls. With the SDK those arrive as separate events, so they are gathered in COPILOT["step"] and written when the next message comes or the session goes idle.
+    Why: a step is the model's message with the answers to its tool calls. From the Copilot session those arrive as separate events, so they are gathered in COPILOT["step"] and written when the next message comes or the session goes idle.
     In: nothing. Out: nothing.
     """
     if COPILOT["step"]:
@@ -727,75 +585,62 @@ def copilot_save():
     COPILOT["calls"] = 0
 
 
-def copilot_event(event):
+def copilot_event(kind, payload):
     """Take one event from the Copilot session: a message of the model, the usage of a model call, an error, or idle.
 
-    Why: this is where the SDK's stream becomes the harness's files. A message starts a new step, stored in the chat form the other apis store, so steps read the same whatever api wrote them. Usage becomes a meter line; Copilot's price is in billionths of an AI credit, one credit being $0.01. Idle means the model has stopped calling the tool. The step limit is kept here by aborting the session. Runs on the SDK's thread, as does copilot_bash, so the two never write at once.
-    In: the event. Out: nothing.
+    Why: this is where the session's stream becomes the harness's files. A message starts a new step. Usage becomes a meter line; it comes before the message of the same model call, so the step it belongs to is the next one to be written, after the one still being gathered. Idle means the model has stopped calling the tool. The step limit is kept here by aborting the session. Called on the SDK's thread while commands run in worker threads, hence the lock.
+    In: the kind and what came with it, as api_copilot.handle_event gives them. Out: nothing.
     """
-    kind = event.type.value
-    data = event.data
-    if kind == "assistant.message":
-        copilot_save()
-        COPILOT["model_steps"] += 1
-        COPILOT["step_id"] = next_step_id()
-        calls = [{"id": request.tool_call_id, "type": "function", "function": {"name": request.name, "arguments": json.dumps(request.arguments)}}
-                 for request in data.tool_requests or []]
-        message = {"role": "assistant", "content": data.content or ""}
-        if calls:
-            message["tool_calls"] = calls
-        COPILOT["step"] = [message]
-        if data.content:
-            print(data.content)
-            append_line(TRANSCRIPT, "\n===== %04d model\n%s" % (COPILOT["step_id"], data.content))
-        if COPILOT["model_steps"] > int(CONFIG["max_steps"] or "200") and not COPILOT["error"]:
-            COPILOT["error"] = "stopped after NOPILOT_MAX_STEPS=%s model steps" % (CONFIG["max_steps"] or "200")
-            COPILOT["loop"].create_task(COPILOT["session"].abort())
-    if kind == "assistant.usage":
-        usage = {"prompt_tokens": data.input_tokens or 0, "completion_tokens": data.output_tokens or 0,
-                 "prompt_tokens_details": {"cached_tokens": data.cache_read_tokens or 0, "cache_write_tokens": data.cache_write_tokens or 0}}
-        if data.copilot_usage:
-            usage["cost"] = data.copilot_usage.total_nano_aiu / 1e9 * 0.01
-        # The usage of a model call comes before its message [OBSERVED 2026-12-08, SDK 1.0.35], so the step it belongs to is the next one to be written, after the one still being gathered.
-        upcoming = next_step_id() + (1 if COPILOT["step"] else 0)
-        COPILOT["meter"] = meter_line(upcoming, usage, COPILOT["totals"], COPILOT["started"])
-        append_line(METER, time.strftime("%H:%M:%S ") + COPILOT["meter"])
-    if kind == "session.error":
-        COPILOT["error"] = COPILOT["error"] or "the Copilot session reported: %s" % (data.message or "an error without a message")
-        copilot_save()
-        COPILOT["done"].set()
-    if kind == "session.idle":
-        copilot_save()
-        COPILOT["done"].set()
+    with COPILOT["lock"]:
+        if kind == "message":
+            copilot_save()
+            COPILOT["model_steps"] += 1
+            COPILOT["step_id"] = next_step_id()
+            COPILOT["step"] = [payload]
+            if payload["content"]:
+                print(payload["content"])
+                append_line(TRANSCRIPT, "\n===== %04d model\n%s" % (COPILOT["step_id"], payload["content"]))
+            if COPILOT["model_steps"] > int(CONFIG["max_steps"] or "200") and not COPILOT["error"]:
+                COPILOT["error"] = "stopped after NOPILOT_MAX_STEPS=%s model steps" % (CONFIG["max_steps"] or "200")
+                COPILOT["api"].abort()
+        if kind == "usage":
+            upcoming = next_step_id() + (1 if COPILOT["step"] else 0)
+            COPILOT["meter"] = meter_line(upcoming, payload, COPILOT["totals"], COPILOT["started"])
+            append_line(METER, time.strftime("%H:%M:%S ") + COPILOT["meter"])
+        if kind == "error":
+            COPILOT["error"] = COPILOT["error"] or "the Copilot session reported: %s" % payload
+        if kind in ("error", "idle"):
+            copilot_save()
+            COPILOT["done"].set()
 
 
-async def copilot_bash(invocation):
-    """Run one bash call the model made through the Copilot session, and give the SDK the answer.
+def copilot_bash(call_id, arguments):
+    """Run one bash call the model made through the Copilot session, and give back what it is told.
 
-    Why: the SDK calls this itself and pairs the answer with the call, so nothing has to be matched by hand. The command runs in a worker thread, so the SDK's loop keeps reading events while it runs. The meter line added is the newest one known, which is that of the call that asked for this command, since usage arrives before the message [OBSERVED 2026-12-08, SDK 1.0.35].
-    In: the SDK's invocation (arguments, tool_call_id). Out: a ToolResult with the text the model is shown.
+    Why: the SDK pairs the answer with the call. The meter line added is the newest one known, which is that of the model call that asked for this command.
+    In: the call's id and its arguments (a dict, or JSON text). Out: the text for the tool result.
     """
-    import asyncio
-    from copilot import ToolResult
-    if not COPILOT["step"]:
-        COPILOT["step_id"] = next_step_id()
-    COPILOT["calls"] += 1
-    index = COPILOT["calls"]
+    with COPILOT["lock"]:
+        if not COPILOT["step"]:
+            COPILOT["step_id"] = next_step_id()
+        COPILOT["calls"] += 1
+        label = "%04d-%d" % (COPILOT["step_id"], COPILOT["calls"])
     try:
-        arguments = invocation.arguments if isinstance(invocation.arguments, dict) else json.loads(invocation.arguments)
+        arguments = arguments if isinstance(arguments, dict) else json.loads(arguments)
         command = arguments["command"]
         timeout_s = int(arguments.get("timeout_s", 120))
     except (ValueError, KeyError, TypeError) as error:
         result = "[harness] the tool call could not be read (%s). Send JSON with command and timeout_s." % error
     else:
         print("$ " + command)
-        append_line(TRANSCRIPT, "\n===== %04d $ %s" % (COPILOT["step_id"], command))
-        result = await asyncio.to_thread(run_bash, command, timeout_s, "%04d-%d" % (COPILOT["step_id"], index))
+        append_line(TRANSCRIPT, "\n===== %s $ %s" % (label[:4], command))
+        result = run_bash(command, timeout_s, label)
         append_line(TRANSCRIPT, result[-4000:])
-    if COPILOT["meter"]:
-        result += "\n[meter] " + COPILOT["meter"]
-    COPILOT["step"].append({"role": "tool", "tool_call_id": invocation.tool_call_id, "content": result})
-    return ToolResult(text_result_for_llm=result)
+    with COPILOT["lock"]:
+        if COPILOT["meter"]:
+            result += "\n[meter] " + COPILOT["meter"]
+        COPILOT["step"].append({"role": "tool", "tool_call_id": call_id, "content": result})
+    return result
 
 
 def copilot_turn(user_text):
@@ -805,7 +650,7 @@ def copilot_turn(user_text):
     In: the message. Out: nothing; exits loud when the session reported an error or the step limit was reached.
     """
     COPILOT["done"].clear()
-    copilot_wait(COPILOT["session"].send(user_text))
+    COPILOT["api"].send(user_text)
     COPILOT["done"].wait()
     if COPILOT["error"]:
         sys.exit("nopilot: " + COPILOT["error"])
@@ -933,14 +778,6 @@ def main():
         return
     signal.signal(signal.SIGTERM, on_sigterm)
     CONFIG.update(load_config())
-    if CONFIG["api"] == "copilot":
-        # The SDK lives in its own environment (setup-copilot.sh). The harness starts itself again with that Python, so no other api needs any package.
-        copilot_env = os.environ.get("NOPILOT_COPILOT_ENV") or os.path.expanduser("~/.local/share/nopilot/copilot")
-        copilot_python = os.path.join(copilot_env, "bin", "python")
-        if os.path.realpath(sys.prefix) != os.path.realpath(copilot_env):
-            if not os.path.exists(copilot_python):
-                sys.exit("nopilot: api = copilot needs the Copilot SDK. Run %s first." % os.path.join(HERE, "setup-copilot.sh"))
-            os.execv(copilot_python, [copilot_python, os.path.abspath(__file__)] + sys.argv[1:])
     open_session("-c" in sys.argv[1:])
     if CONFIG["overlay"]:
         os.makedirs(os.path.join(STATE, "snap"), exist_ok=True)
@@ -1003,7 +840,8 @@ def main():
             messages, problems = build_messages(system_prompt)
             for problem in problems:
                 append_line(TRANSCRIPT, "[harness] " + problem)
-            answer = read_answer(call_model(messages))
+            answer = api_openai.send(CONFIG, messages, BASH_TOOL, show_thinking)
+            end_thinking()
             calls = answer["calls"]
             cut_short = answer["cut_short"]
             upcoming = next_step_id()
@@ -1064,10 +902,9 @@ if __name__ == "__main__":
     finally:
         # Cleaning up is done here and not in an atexit function. Python joins its worker threads before it runs atexit functions, so with api = copilot an exit in the middle of a command waited for that command to finish before anything was killed, and the thread pool the SDK writes through was already shut down when the client was to be stopped [OBSERVED 2026-12-08]. Every way out of main, sys.exit and SIGTERM included, passes here.
         stop_left_running()
-        if COPILOT.get("client"):
-            import asyncio
+        if COPILOT.get("api"):
             try:
-                asyncio.run_coroutine_threadsafe(COPILOT["client"].stop(), COPILOT["loop"]).result(timeout=20)
+                COPILOT["api"].stop()
             except Exception as error:
-                # After SIGTERM the Copilot CLI has usually exited by itself, and stop() says so with an exception; that must not replace the harness's own exit code [OBSERVED 2026-12-08: exit 1 where 143 was due].
+                # After SIGTERM the Copilot CLI has usually exited by itself, and stopping it says so with an exception; that must not replace the harness's own exit code [OBSERVED 2026-12-08: exit 1 where 143 was due].
                 print("nopilot: the Copilot client was already gone or did not stop cleanly (%s)" % error, file=sys.stderr)

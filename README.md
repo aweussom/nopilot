@@ -1,10 +1,12 @@
 # nopilot
 
-A small harness: one `bash` tool, a history the model can edit, and a meter. Python standard library only. Everything the harness knows is plain files under `.nopilot/` in the directory it is started in, one directory per session, so the model and you read and change the same state with `cat`, `rg` and `sed`.
+A small harness: one `bash` tool, a history the model can edit, and a meter. Three Python files: `nopilot.py` is the loop, the steps, the overlay and undo; `api_openai.py` and `api_copilot.py` are all it knows about talking to a model. Everything the harness knows is plain files under `.nopilot/` in the directory it is started in, one directory per session, so the model and you read and change the same state with `cat`, `rg` and `sed`.
 
 Runs on Linux (WSL included). The atomic rename it relies on is a Linux promise.
 
 ## Run
+
+Once: `./setup-harness.sh`. It makes a virtual environment in `~/.local/share/nopilot/harness` with the two packages the harness talks to models through, OpenAI's and GitHub's Copilot SDK, both pinned. `nopilot.py` starts itself again with that environment's Python, so it can be started with any `python3`. `./setup-python.sh` makes the separate toolbox the model gets on its PATH.
 
 ```bash
 mkdir -p ~/.config/nopilot
@@ -22,7 +24,7 @@ cd <project>
 
 ### GitHub Copilot models
 
-`NOPILOT_PROFILE=copilot` runs on a Copilot model through GitHub's Copilot SDK, on the Copilot plan's AI credits. Once: `./setup-copilot.sh` (a virtual environment in `~/.local/share/nopilot/copilot` with the SDK, pinned), install the Copilot CLI and run `copilot login`. The harness starts itself again with that environment's Python; no other `api` needs any package.
+`NOPILOT_PROFILE=copilot` runs on a Copilot model through GitHub's Copilot SDK, on the Copilot plan's AI credits. Once: install the Copilot CLI and run `copilot login`.
 
 What is different with this api: Copilot gives a session that keeps the history itself, so `context.txt` does not decide what is sent, and the prompt leaves out its lines about it. Steps, `out/`, the meter, the overlay with `snap/` and undo, and `-c` (which resumes the same Copilot session) work as with the other apis. The meter's price is Copilot's own figure per call. The SDK prints tracebacks of its own on stderr when a session is ended with SIGTERM; the harness still exits 143 with the changes applied.
 

@@ -10,8 +10,8 @@ base_url = http://127.0.0.1:11434/v1
 model = deepseek-v4.1-flash:cloud
 # confirm = on asks the model once per turn whether an answer without a command is its final one. For local models that stop in the middle of the work.
 # confirm = on
-# stream = on shows the model's thinking while it comes, and gives a request up when nothing has arrived for 180 s (stream = 60 for 60 s).
-# stream = on
+# Answers are streamed: the model's thinking is shown while it comes, and a request is given up when nothing has arrived for 180 s. stream = 60 makes that 60 s; stream = off waits for the whole answer, up to 900 s.
+# stream = off
 
 [openai]
 base_url = https://api.openai.com/v1
@@ -31,7 +31,7 @@ pass_back = reasoning_details
 extra = {"cache_control": {"type": "ephemeral"}, "provider": {"only": ["anthropic"]}, "usage": {"include": true}}
 
 [copilot]
-# GitHub Copilot models through GitHub's Copilot SDK, paid from the Copilot plan's AI credits. Run setup-copilot.sh once, and sign in with "copilot login" (or put a token in api_key). No base_url.
+# GitHub Copilot models through GitHub's Copilot SDK, paid from the Copilot plan's AI credits. Sign in with "copilot login" (or put a token in api_key). No base_url.
 api = copilot
 model = gpt-6.2-sol
 effort = medium
