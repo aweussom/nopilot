@@ -42,6 +42,7 @@ The section is chosen with NOPILOT_PROFILE, or with "profile" in the [default] s
   extra       optional: a JSON object merged into every request body, for what one provider wants and others do
               not know, for example {"cache_control": {"type": "ephemeral"}} for Claude models on OpenRouter.
               Provider quirks live here, in the owner's file, and not in the code.
+  confirm     optional: "on" asks the model once per turn, the first time it answers without calling the tool, to give its final answer again or to go on. For models that stop in the middle of the work: a local model's reasoning was split by the server so that the rest of it arrived as the answer, and the harness took it for the final one [OBSERVED 2026-12-08 by the bench session, GLM 5.3 Flash through Ollama]. Costs one request per turn. Off by default until it is measured. Not used with api = copilot, where the SDK decides when a turn is over.
   pass_back   optional comma-separated extra fields of the model's message to send back to it, for example
               reasoning_content. Steps always store the whole message; this only decides what is sent.
 An environment variable NOPILOT_<KEY IN CAPITALS> overrides the file, so a benchmark runner can set the model.
@@ -121,13 +122,16 @@ def load_config():
     if profile and not parser.has_section(profile):
         sys.exit("nopilot: no section [%s] in %s" % (profile, path))
     config = {}
-    for key in ("base_url", "model", "api_key", "effort", "price", "max_steps", "prompt", "pass_back", "api", "overlay", "extra", "python_env"):
+    for key in ("base_url", "model", "api_key", "effort", "price", "max_steps", "prompt", "pass_back", "api", "overlay", "extra", "python_env", "confirm"):
         from_file = parser.get(profile, key, fallback="") if profile else ""
         config[key] = os.environ.get("NOPILOT_" + key.upper(), from_file).strip()
     if not config["model"]:
         sys.exit("nopilot: no model. Set it in %s or in NOPILOT_MODEL." % path)
     if config["api"] not in ("", "chat", "responses", "copilot"):
         sys.exit("nopilot: api must be chat, responses or copilot, not %r" % config["api"])
+    if config["confirm"] not in ("", "on", "off"):
+        sys.exit("nopilot: confirm must be on or off, not %r" % config["confirm"])
+    config["confirm"] = "" if config["confirm"] == "off" else config["confirm"]
     if config["overlay"] not in ("", "apply", "keep", "off"):
         sys.exit("nopilot: overlay must be apply, keep or off, not %r" % config["overlay"])
     config["overlay"] = {"": "apply", "off": ""}.get(config["overlay"], config["overlay"])
@@ -472,7 +476,7 @@ def build_messages(system_prompt):
     sent as a note, and anything else is reported back to the model instead of crashing the session. A step
     holds the model's message exactly as the endpoint gave it; only the fields every endpoint accepts are sent
     back, plus those named in pass_back. With api = responses the stored items are sent back whole, because
-    that endpoint wants its own reasoning items returned as it gave them.
+    that endpoint wants its own reasoning items returned as it gave them. A message of the model with neither text nor a tool call is kept in its step and not sent: some endpoints refuse an empty message.
     In: the system prompt. Out: (messages, problems) where problems is a list of sentences about bad lines.
     """
     with open(CONTEXT, encoding="utf-8") as f:
@@ -499,6 +503,8 @@ def build_messages(system_prompt):
                 continue
             with open(step_path(step_id), encoding="utf-8") as f:
                 stored = json.load(f)["messages"]
+            if not whole:
+                stored = [message for message in stored if message.get("role") != "assistant" or message.get("content") or message.get("tool_calls")]
             messages.extend(message if whole else {k: v for k, v in message.items() if k in fields} for message in stored)
             sent_steps += 1
     if sent_steps == 0:
@@ -841,7 +847,7 @@ def main():
 
     Why: flat on purpose. Every turn rebuilds the request from the files, so whatever the model or the owner
     changed on disk is what the model sees next. An answer the endpoint cut at its output limit is not taken
-    as the model being finished: the model is told, and the loop goes on.
+    as the model being finished: the model is told, and the loop goes on. Neither is an answer with no text and no tool call: a model that stops like that has usually stopped in the middle of its own thinking [OBSERVED 2026-12-08 by the bench session], so it is sent back once.
     In: argv (-p for one task from stdin, -c to continue the latest session, --undo to take back the latest turn and exit), the environment. Out: exit code 0 when the model stopped by itself.
     """
     one_shot = "-p" in sys.argv[1:]
@@ -904,6 +910,8 @@ def main():
         append_line(TRANSCRIPT, "\n===== %04d user\n%s" % (step_id, user_text))
         if CONFIG["overlay"]:
             open_turn(step_id)
+        sent_back_empty = False
+        asked_to_confirm = False
         if CONFIG["api"] == "copilot" and not COPILOT:
             copilot_start(system_prompt, "-c" in sys.argv[1:])
 
@@ -933,9 +941,22 @@ def main():
                 append_line(TRANSCRIPT, note)
                 save_step(answer["items"] + [{"role": "user", "content": note}])
                 continue
+            if not calls and not answer["text"].strip() and not sent_back_empty:
+                note = "[harness] your last turn had no answer and no command. Continue working, or give your final answer."
+                append_line(TRANSCRIPT, note)
+                save_step(answer["items"] + [{"role": "user", "content": note}])
+                sent_back_empty = True
+                continue
+            if not calls and CONFIG["confirm"] and not asked_to_confirm:
+                note = "[harness] you answered without calling the tool. If you are finished, give your final answer once more, complete. If you are not, continue working."
+                append_line(TRANSCRIPT, note)
+                save_step(answer["items"] + [{"role": "user", "content": note}])
+                asked_to_confirm = True
+                continue
             if not calls:
                 save_step(answer["items"])
                 break
+            sent_back_empty = False
             step_messages = list(answer["items"])
             for index, (call_id, arguments_text) in enumerate(calls, start=1):
                 try:

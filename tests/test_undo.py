@@ -26,14 +26,16 @@ TURN_ONE = ("echo changed > a.txt; rm b.txt; echo new > c.txt; rm -rf d; mkdir d
 
 
 class Handler(BaseHTTPRequestHandler):
-    """Answer each request with the next entry of SCRIPT: a command to run, or None for a final answer."""
+    """Answer each request with the next entry of SCRIPT: a command to run, None for a final answer, or {"say": text} for an answer with that text and no command."""
 
     def do_POST(self):
         """Serve one chat request. Why: the harness needs nothing more from an endpoint. In: the request. Out: JSON."""
         self.rfile.read(int(self.headers["Content-Length"]))
         entry = SCRIPT.pop(0)
         message = {"role": "assistant", "content": "done"}
-        if entry is not None:
+        if isinstance(entry, dict):
+            message = {"role": "assistant", "content": entry["say"]}
+        elif entry is not None:
             message = {"role": "assistant", "content": "", "tool_calls": [{"id": "c%d" % len(SCRIPT), "type": "function", "function": {"name": "bash", "arguments": json.dumps({"command": entry, "timeout_s": 20})}}]}
         body = json.dumps({"choices": [{"message": message, "finish_reason": "stop"}], "usage": {}}).encode("utf-8")
         self.send_response(200)
@@ -173,6 +175,30 @@ nopilot(project, ["-p"], "task", ["sleep 300 & echo changed > a.txt", None])
 with open(os.path.join(project, "a.txt"), encoding="utf-8") as f:
     check("a turn with a process left running is applied", f.read(), "changed\n")
 check("and its layer is gone from the ramdisk", subprocess.run(session_layers, shell=True, cwd=project, capture_output=True, text=True).stdout.strip(), "0")
+
+# An answer with no text and no command is not taken as final: the model is sent back once and goes on.
+project = make_project()
+nopilot(project, ["-p"], "task", [{"say": ""}, "echo changed > a.txt", None])
+with open(os.path.join(project, "a.txt"), encoding="utf-8") as f:
+    check("an empty answer does not end the turn", f.read(), "changed\n")
+check("the scripted endpoint was asked three times", SCRIPT, [])
+
+# Two empty answers in a row do end it, so a model that has nothing to say cannot loop.
+project = make_project()
+nopilot(project, ["-p"], "task", [{"say": ""}, {"say": ""}, "echo never > a.txt"])
+check("a second empty answer in a row ends the turn", len(SCRIPT), 1)
+
+# confirm = on: the first answer without a command is asked about once; without it the same answer ends the turn.
+project = make_project()
+os.environ["NOPILOT_CONFIRM"] = "on"
+nopilot(project, ["-p"], "task", [{"say": "thinking that leaked into the answer"}, "echo changed > a.txt", None])
+del os.environ["NOPILOT_CONFIRM"]
+with open(os.path.join(project, "a.txt"), encoding="utf-8") as f:
+    check("confirm = on lets the model go on after a stray answer", f.read(), "changed\n")
+check("and asks only once in the turn", SCRIPT, [])
+project = make_project()
+nopilot(project, ["-p"], "task", [{"say": "thinking that leaked into the answer"}, "echo never > a.txt"])
+check("without confirm the first answer ends the turn", len(SCRIPT), 1)
 
 print("%d failed" % len(FAILED))
 sys.exit(1 if FAILED else 0)

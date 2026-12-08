@@ -8,6 +8,8 @@ profile = ollama
 [ollama]
 base_url = http://127.0.0.1:11434/v1
 model = deepseek-v4.1-flash:cloud
+# confirm = on asks the model once per turn whether an answer without a command is its final one. For local models that stop in the middle of the work.
+# confirm = on
 
 [openai]
 base_url = https://api.openai.com/v1
@@ -31,3 +33,10 @@ extra = {"cache_control": {"type": "ephemeral"}, "provider": {"only": ["anthropi
 api = copilot
 model = gpt-6.2-sol
 effort = medium
+
+[ollama-cloud]
+# Ollama's cloud models straight from ollama.com, with no Ollama running on this machine. The key is made at ollama.com/settings/keys. Model ids are those of https://ollama.com/v1/models, without ":cloud".
+base_url = https://ollama.com/v1
+model = glm-5.3-flash
+api_key =
+effort = high
