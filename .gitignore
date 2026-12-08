@@ -1,0 +1,5 @@
+.nopilot/
+__pycache__/
+nopilot.ini
+mail/
+NEXT-STEPS.md

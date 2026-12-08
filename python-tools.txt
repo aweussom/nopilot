@@ -1,0 +1,42 @@
+# The Python toolbox the model finds on its PATH: what build-essential is to compiling. One package per line; setup-python.sh installs them into ~/.local/share/nopilot/python. Add what you miss and run the script again.
+
+# testing
+pytest
+pytest-timeout
+pytest-xdist
+pytest-cov
+pytest-asyncio
+pytest-mock
+hypothesis
+coverage
+nox
+
+# checking and formatting
+ruff
+mypy
+
+# debugging and profiling
+ipython
+ipdb
+rich
+pyinstrument
+line_profiler
+memory_profiler
+py-spy
+
+# packaging
+pip
+setuptools
+wheel
+build
+uv
+
+# libraries that scripts reach for
+requests
+httpx
+pyyaml
+tomli-w
+numpy
+pydantic
+attrs
+click

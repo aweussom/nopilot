@@ -1,0 +1,33 @@
+# Copy to ~/.config/nopilot/nopilot.ini and chmod 600. The real file holds keys and never goes into a repository.
+# Choose a section with NOPILOT_PROFILE=<name>, or with "profile" below.
+
+[default]
+profile = ollama
+
+# Local Ollama, also for its :cloud models. No key: the local server is signed in and passes the request on.
+[ollama]
+base_url = http://127.0.0.1:11434/v1
+model = deepseek-v4.1-flash:cloud
+
+[openai]
+base_url = https://api.openai.com/v1
+model = gpt-6-luna
+# OpenAI refuses function tools on /chat/completions for this model with reasoning on; /responses takes them.
+api = responses
+api_key =
+# USD per million tokens: input, cached input, output. Only used by the meter.
+price = 0.10,0.01,0.50
+
+# Claude through OpenRouter's OpenAI-compatible endpoint. Caching must be asked for (cache_control); pass_back returns the model's reasoning blocks with its tool calls, as OpenRouter's documentation asks; provider.only keeps every request at Anthropic so the cache is hit. The meter shows the cost OpenRouter reports.
+[openrouter]
+base_url = https://openrouter.ai/api/v1
+model = anthropic/claude-haiku-5.5
+api_key =
+pass_back = reasoning_details
+extra = {"cache_control": {"type": "ephemeral"}, "provider": {"only": ["anthropic"]}, "usage": {"include": true}}
+
+[copilot]
+# GitHub Copilot models through GitHub's Copilot SDK, paid from the Copilot plan's AI credits. Run setup-copilot.sh once, and sign in with "copilot login" (or put a token in api_key). No base_url.
+api = copilot
+model = gpt-6.2-sol
+effort = medium

@@ -1,0 +1,118 @@
+#!/usr/bin/env python3
+"""put: replace, insert or delete lines of a file, named by the NUMBER:HASH that show prints.
+
+Why: the new text comes on stdin (a quoted heredoc), so nothing has to be escaped for sed, and the old text is
+never typed again. The hash is checked first: if the line has changed or moved since it was shown, nothing is
+written and the answer says where that hash is now.
+Usage:
+  put FILE 41:9c2 <<'EOF'            replace line 41 with stdin
+  put FILE 41:9c2-45:1bc <<'EOF'     replace lines 41 to 45 with stdin
+  put -a FILE 41:9c2 <<'EOF'         insert stdin after line 41 (-a FILE 0 inserts at the top)
+  put -d FILE 41:9c2-45:1bc          delete lines 41 to 45
+Out: the lines taken out, then the new region as show prints it. Exit code 1 when nothing was written.
+"""
+import hashlib
+import os
+import sys
+
+for s in (sys.stdout, sys.stderr):
+    s.reconfigure(encoding="utf-8", errors="replace")
+
+
+def line_hash(content):
+    """Give the three-character hash of one line.
+
+    Why: put and show must agree, so both use exactly this: MD5 of the bytes without \\n or \\r\\n.
+    In: bytes of one line, with or without its ending. Out: three hex characters.
+    """
+    return hashlib.md5(content.rstrip(b"\r\n")).hexdigest()[:3]
+
+
+def shown(number, content):
+    """Format one line the way show does. Why: one form for the model to read. In: int, bytes. Out: str."""
+    return "%d:%s|%s" % (number, line_hash(content), content.rstrip(b"\r\n").decode("utf-8", errors="replace"))
+
+
+def check_anchor(anchor, lines):
+    """Check one NUMBER:HASH against the file and give the line number.
+
+    Why: a stale number must fail loud instead of changing the wrong line. The message says what is on that
+    line now and where the hash is found, so the next call can be right without another show.
+    In: the anchor text, the file's lines. Out: the line number; exits with code 1 when it does not match.
+    """
+    number_text, _, wanted = anchor.partition(":")
+    if not number_text.isdigit() or len(wanted) != 3:
+        sys.exit("put: %r is not NUMBER:HASH as show prints it. Nothing was written." % anchor)
+    number = int(number_text)
+    if 1 <= number <= len(lines) and line_hash(lines[number - 1]) == wanted:
+        return number
+    found = [str(n) for n, content in enumerate(lines, start=1) if line_hash(content) == wanted]
+    message = "put: line %d does not have hash %s. Nothing was written.\n" % (number, wanted)
+    if 1 <= number <= len(lines):
+        message += "It is now: %s\n" % shown(number, lines[number - 1])
+    else:
+        message += "The file has %d lines.\n" % len(lines)
+    message += "Hash %s is on line(s): %s" % (wanted, ", ".join(found[:10]) or "none; run show again")
+    sys.exit(message)
+
+
+def main():
+    """Do one edit. Why: see the module text. In: argv and stdin. Out: exit code 0 when the file was written."""
+    arguments = sys.argv[1:]
+    mode = "replace"
+    if arguments and arguments[0] in ("-a", "-d"):
+        mode = "after" if arguments[0] == "-a" else "delete"
+        arguments = arguments[1:]
+    if len(arguments) != 2:
+        sys.exit("usage: put [-a|-d] FILE NUMBER:HASH[-NUMBER:HASH]   (new text on stdin, except with -d)")
+    path = os.path.realpath(arguments[0])
+    with open(path, "rb") as f:
+        lines = f.read().splitlines(keepends=True)
+
+    start_anchor, _, end_anchor = arguments[1].partition("-")
+    if mode == "after" and start_anchor == "0":
+        first = 0
+        last = 0
+    else:
+        first = check_anchor(start_anchor, lines)
+        last = check_anchor(end_anchor, lines) if end_anchor else first
+    if last < first:
+        sys.exit("put: the range ends before it starts. Nothing was written.")
+
+    new_lines = []
+    if mode != "delete":
+        ending = b"\r\n" if lines and lines[0].endswith(b"\r\n") else b"\n"
+        new_lines = [content.rstrip(b"\r\n") + ending for content in sys.stdin.buffer.read().splitlines()]
+        if not new_lines:
+            sys.exit("put: no text on stdin. Nothing was written. Use a heredoc for the new text, or -d to delete.")
+
+    if mode == "after":
+        removed = []
+        if lines and first == len(lines) and not lines[-1].endswith(b"\n"):
+            lines[-1] += ending
+        result = lines[:first] + new_lines + lines[first:]
+        region_start = first + 1
+    else:
+        removed = lines[first - 1:last]
+        result = lines[:first - 1] + new_lines + lines[last:]
+        region_start = first
+
+    mode_bits = os.stat(path).st_mode
+    tmp = path + ".tmp"
+    with open(tmp, "wb") as f:
+        f.write(b"".join(result))
+        f.flush()
+        os.fsync(f.fileno())
+    os.chmod(tmp, mode_bits)
+    os.replace(tmp, path)
+
+    for content in removed:
+        print("- " + content.rstrip(b"\r\n").decode("utf-8", errors="replace"))
+    print("%s now, around the change:" % arguments[0])
+    region_end = region_start + len(new_lines) - 1
+    for number in range(max(region_start - 2, 1), min(region_end + 2, len(result)) + 1):
+        print(shown(number, result[number - 1]))
+
+
+if __name__ == "__main__":
+    main()

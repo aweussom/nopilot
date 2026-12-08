@@ -1,0 +1,47 @@
+#!/usr/bin/env python3
+"""show: print a file with a number and a short hash in front of every line, for use with put.
+
+Why: an edit that has to repeat the old text fails when one character differs, and a bare line number goes
+stale after the first insert. The hash is the first three hex characters of the MD5 of the line's bytes (without
+the line ending), so `put` can refuse when the line is no longer the one that was shown.
+Usage: show FILE [FIRST[-LAST]]
+Out: one line per line of the file, as NUMBER:HASH|TEXT.
+"""
+import hashlib
+import sys
+
+for s in (sys.stdout, sys.stderr):
+    s.reconfigure(encoding="utf-8", errors="replace")
+
+
+def line_hash(content):
+    """Give the three-character hash of one line.
+
+    Why: put and show must agree, so both use exactly this: MD5 of the bytes without \\n or \\r\\n.
+    In: bytes of one line, with or without its ending. Out: three hex characters.
+    """
+    return hashlib.md5(content.rstrip(b"\r\n")).hexdigest()[:3]
+
+
+def main():
+    """Print the asked-for lines. Why: see the module text. In: argv. Out: exit code 0, or 2 on bad usage."""
+    if len(sys.argv) not in (2, 3):
+        sys.exit("usage: show FILE [FIRST[-LAST]]")
+    with open(sys.argv[1], "rb") as f:
+        lines = f.read().splitlines(keepends=True)
+    first = 1
+    last = len(lines)
+    if len(sys.argv) == 3:
+        low, _, high = sys.argv[2].partition("-")
+        if not low.isdigit() or (high and not high.isdigit()):
+            sys.exit("show: the range must be a number or FIRST-LAST, not %r" % sys.argv[2])
+        first = max(int(low), 1)
+        last = min(int(high or low), len(lines))
+    for number in range(first, last + 1):
+        content = lines[number - 1]
+        text = content.rstrip(b"\r\n").decode("utf-8", errors="replace")
+        print("%d:%s|%s" % (number, line_hash(content), text))
+
+
+if __name__ == "__main__":
+    main()
