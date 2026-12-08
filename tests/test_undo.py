@@ -26,12 +26,17 @@ TURN_ONE = ("echo changed > a.txt; rm b.txt; echo new > c.txt; rm -rf d; mkdir d
             "mkdir -p n/m; echo q > n/m/q; rm -rf e; echo now a file > e; rm f; mkdir f; echo in > f/in; ln -sfn d/z link")
 
 
+LAST_ASKED = {}
+
+
 class Handler(BaseHTTPRequestHandler):
     """Answer each request with the next entry of SCRIPT: a command to run, None for a final answer, or {"say": text} for an answer with that text and no command."""
 
     def do_POST(self):
         """Serve one chat request. Why: the harness needs nothing more from an endpoint. In: the request. Out: JSON."""
         asked = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        LAST_ASKED.clear()
+        LAST_ASKED.update(asked)
         entry = SCRIPT.pop(0)
         if entry == "stall":
             # Start an answer and then say nothing, to see the harness give up on the silence and ask again.
@@ -226,6 +231,7 @@ check("a streamed turn changes the project", tree(project), after_one)
 check("the answer's text, sent in two pieces, is printed once and whole", output.count("done\n"), 1)
 with open(os.path.join(project, ".nopilot", "latest", "steps", "0002.json"), encoding="utf-8") as f:
     stored = json.load(f)["messages"][0]
+check("the model's thinking is sent back to it with the next request", [message.get("reasoning") for message in LAST_ASKED["messages"] if message["role"] == "assistant"], ["thinking"])
 check("the stored message is whole", (stored.get("reasoning"), json.loads(stored["tool_calls"][0]["function"]["arguments"])["command"]), ("thinking", TURN_ONE))
 with open(os.path.join(project, ".nopilot", "latest", "meter.log"), encoding="utf-8") as f:
     check("the meter has the usage from the last piece", "context 11 tokens" in f.read(), True)

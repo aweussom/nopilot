@@ -69,3 +69,11 @@ Things tried or considered and dropped, with the reason. Read before proposing a
 **Why not:** a switch or fallback that no run exercises is not known to work, and reads as if it were. The bench session pointed at the backward compatibility; the owner's secondreader has the rule as its invariant 9.
 
 **Would change the verdict:** an endpoint that cannot stream, or one that sends its thinking under another name. Then that one thing comes back with the run that showed the need.
+
+## Sending back only the fields every endpoint accepts (`pass_back`)
+
+**Verdict:** removed 2026-12-08. The model's message is sent back as it was stored.
+
+**Why not:** the cautious default left the thinking out, so models that think between tool calls were not shown their own reasons, and nothing failed loudly to say so: Ollama accepts a request without it. The setting that would have fixed it was only set for one profile. Found by reading how pi, OpenCode and qwen-code treat DeepSeek, after DeepSeek V4.1 Flash answered none of six questions.
+
+**Would change the verdict:** an endpoint that refuses a field it sent itself. Then that field is named in `extra`-style configuration for that endpoint, not filtered for all.

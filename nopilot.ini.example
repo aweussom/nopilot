@@ -22,12 +22,11 @@ api_key =
 # USD per million tokens: input, cached input, output. Only used by the meter.
 price = 0.10,0.01,0.50
 
-# Claude through OpenRouter's OpenAI-compatible endpoint. Caching must be asked for (cache_control); pass_back returns the model's reasoning blocks with its tool calls, as OpenRouter's documentation asks; provider.only keeps every request at Anthropic so the cache is hit. The meter shows the cost OpenRouter reports.
+# Claude through OpenRouter's OpenAI-compatible endpoint. Caching must be asked for (cache_control); provider.only keeps every request at Anthropic so the cache is hit. The meter shows the cost OpenRouter reports.
 [openrouter]
 base_url = https://openrouter.ai/api/v1
 model = anthropic/claude-haiku-5.5
 api_key =
-pass_back = reasoning_details
 extra = {"cache_control": {"type": "ephemeral"}, "provider": {"only": ["anthropic"]}, "usage": {"include": true}}
 
 [copilot]

@@ -44,8 +44,6 @@ The section is chosen with NOPILOT_PROFILE, or with "profile" in the [default] s
               Provider quirks live here, in the owner's file, and not in the code.
   confirm     optional: "on" asks the model once per turn, the first time it answers without calling the tool, to give its final answer again or to go on. For models that stop in the middle of the work: a local model's reasoning was split by the server so that the rest of it arrived as the answer, and the harness took it for the final one [OBSERVED 2026-12-08 by the bench session, GLM 5.3 Flash through Ollama]. Costs one request per turn. Off by default until it is measured. Not used with api = copilot, where the SDK decides when a turn is over.
   silence     optional, for api = chat and api = responses: the number of seconds, 180 unless given, after which a request is given up and sent again when nothing at all has arrived. Answers are always read as they are written, and the model's thinking is shown while it comes (on a terminal, and in transcript.log for tail -F). With api = responses OpenAI gives a summary of the thinking, not the thinking.
-  pass_back   optional comma-separated extra fields of the model's message to send back to it, for example
-              reasoning_details. Steps always store the whole message; this only decides what is sent.
 An environment variable NOPILOT_<KEY IN CAPITALS> overrides the file, so a benchmark runner can set the model.
 
 Usage:
@@ -84,7 +82,6 @@ ROOT = os.path.join(os.getcwd(), ".nopilot")
 LATEST = os.path.join(ROOT, "latest")
 STATE = STEPS = CONTEXT = METER = TRANSCRIPT = OUT = ""
 MAX_SENT_CHARS = 30000
-SENT_FIELDS = ("role", "content", "tool_calls", "tool_call_id")
 CONFIG = {}
 LEFT_RUNNING = []
 LAYER = ""
@@ -120,7 +117,7 @@ def load_config():
 
     Why: keys belong in one file in the owner's home directory, not in shell history or in the repository.
     The environment wins over the file so a runner can change model or effort per round without editing it.
-    In: nothing. Out: dict with base_url, model, api_key, effort, price, max_steps, prompt, pass_back, api, overlay, extra, python_env
+    In: nothing. Out: dict with base_url, model, api_key, effort, price, max_steps, prompt, api, overlay, extra, python_env
     (strings, "" when unset).
     """
     path = os.path.expanduser("~/.config/nopilot/nopilot.ini")
@@ -130,7 +127,7 @@ def load_config():
     if profile and not parser.has_section(profile):
         sys.exit("nopilot: no section [%s] in %s" % (profile, path))
     config = {}
-    for key in ("base_url", "model", "api_key", "effort", "price", "max_steps", "prompt", "pass_back", "api", "overlay", "extra", "python_env", "confirm", "silence"):
+    for key in ("base_url", "model", "api_key", "effort", "price", "max_steps", "prompt", "api", "overlay", "extra", "python_env", "confirm", "silence"):
         from_file = parser.get(profile, key, fallback="") if profile else ""
         config[key] = os.environ.get("NOPILOT_" + key.upper(), from_file).strip()
     if not config["model"]:
@@ -480,16 +477,12 @@ def build_messages(system_prompt):
 
     Why: this is the whole of the model's memory. A number sends that step, "12-20" sends a range, a # line is
     sent as a note, and anything else is reported back to the model instead of crashing the session. A step
-    holds the model's message exactly as the endpoint gave it; only the fields every endpoint accepts are sent
-    back, plus those named in pass_back. With api = responses the stored items are sent back whole, because
-    that endpoint wants its own reasoning items returned as it gave them. A message of the model with neither text nor a tool call is kept in its step and not sent: some endpoints refuse an empty message.
+    holds the model's message exactly as the endpoint gave it, and it is sent back whole, thinking included: a model that is not handed its own earlier thinking sees what it did and not why [OBSERVED 2026-12-08: through Ollama neither DeepSeek V4.1 Flash nor GLM 5.3 Flash could see a word from their earlier thinking unless the field was sent back; DeepSeek's own API refuses a request without it, DOCUMENTED api-docs.deepseek.com/guides/thinking_mode]. A message of the model with neither text nor a tool call is kept in its step and not sent: some endpoints refuse an empty message.
     In: the system prompt. Out: (messages, problems) where problems is a list of sentences about bad lines.
     """
     with open(CONTEXT, encoding="utf-8") as f:
         lines = f.read().splitlines()
     messages = [{"role": "system", "content": system_prompt}]
-    fields = SENT_FIELDS + tuple(name.strip() for name in CONFIG["pass_back"].split(",") if name.strip())
-    whole = CONFIG["api"] == "responses"
     problems = []
     sent_steps = 0
     for number, raw in enumerate(lines, start=1):
@@ -509,15 +502,13 @@ def build_messages(system_prompt):
                 continue
             with open(step_path(step_id), encoding="utf-8") as f:
                 stored = json.load(f)["messages"]
-            if not whole:
-                stored = [message for message in stored if message.get("role") != "assistant" or message.get("content") or message.get("tool_calls")]
-            messages.extend(message if whole else {k: v for k, v in message.items() if k in fields} for message in stored)
+            messages.extend(message for message in stored if message.get("role") != "assistant" or message.get("content") or message.get("tool_calls"))
             sent_steps += 1
     if sent_steps == 0:
         problems.append("context.txt named no steps, so step 0001 was sent.")
         with open(step_path(1), encoding="utf-8") as f:
             stored = json.load(f)["messages"]
-        messages.extend(message if whole else {k: v for k, v in message.items() if k in fields} for message in stored)
+        messages.extend(stored)
     if problems:
         messages.append({"role": "user", "content": "[harness] " + " ".join(problems)})
     return messages, problems
