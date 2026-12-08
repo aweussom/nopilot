@@ -42,7 +42,6 @@ The section is chosen with NOPILOT_PROFILE, or with "profile" in the [default] s
   extra       optional: a JSON object merged into every request body, for what one provider wants and others do
               not know, for example {"cache_control": {"type": "ephemeral"}} for Claude models on OpenRouter.
               Provider quirks live here, in the owner's file, and not in the code.
-  confirm     optional: "on" asks the model once per turn, the first time it answers without calling the tool, to give its final answer again or to go on. For models that stop in the middle of the work: a local model's reasoning was split by the server so that the rest of it arrived as the answer, and the harness took it for the final one [OBSERVED 2026-12-08 by the bench session, GLM 5.3 Flash through Ollama]. Costs one request per turn. Off by default until it is measured. Not used with api = copilot, where the SDK decides when a turn is over.
   silence     optional, for api = chat and api = responses: the number of seconds, 180 unless given, after which a request is given up and sent again when nothing at all has arrived. Answers are always read as they are written, and the model's thinking is shown while it comes (on a terminal, and in transcript.log for tail -F). With api = responses OpenAI gives a summary of the thinking, not the thinking.
 An environment variable NOPILOT_<KEY IN CAPITALS> overrides the file, so a benchmark runner can set the model.
 
@@ -127,16 +126,13 @@ def load_config():
     if profile and not parser.has_section(profile):
         sys.exit("nopilot: no section [%s] in %s" % (profile, path))
     config = {}
-    for key in ("base_url", "model", "api_key", "effort", "price", "max_steps", "prompt", "api", "overlay", "extra", "python_env", "confirm", "silence"):
+    for key in ("base_url", "model", "api_key", "effort", "price", "max_steps", "prompt", "api", "overlay", "extra", "python_env", "silence"):
         from_file = parser.get(profile, key, fallback="") if profile else ""
         config[key] = os.environ.get("NOPILOT_" + key.upper(), from_file).strip()
     if not config["model"]:
         sys.exit("nopilot: no model. Set it in %s or in NOPILOT_MODEL." % path)
     if config["api"] not in ("", "chat", "responses", "copilot"):
         sys.exit("nopilot: api must be chat, responses or copilot, not %r" % config["api"])
-    if config["confirm"] not in ("", "on", "off"):
-        sys.exit("nopilot: confirm must be on or off, not %r" % config["confirm"])
-    config["confirm"] = "" if config["confirm"] == "off" else config["confirm"]
     if config["silence"] and not config["silence"].isdigit():
         sys.exit("nopilot: silence must be a number of seconds, not %r" % config["silence"])
     config["silence"] = config["silence"] or "180"
@@ -322,7 +318,9 @@ def close_turn():
     if manifest:
         os.makedirs(undo, exist_ok=True)
         write_atomic(os.path.join(undo, "manifest.json"), json.dumps(manifest, ensure_ascii=False, indent=1))
-        print("nopilot: %d paths changed in the project (/undo takes this turn back)" % len(manifest), file=sys.stderr)
+        in_git = sum(1 for entry in manifest if entry["path"] == ".git" or entry["path"].startswith(".git/"))
+        where = " (all of them git's own files under .git)" if in_git == len(manifest) else " (%d of them under .git)" % in_git if in_git else ""
+        print("nopilot: %d paths changed in the project%s; /undo takes this turn back" % (len(manifest), where), file=sys.stderr)
     if not LEFT_RUNNING:
         subprocess.run(["unshare", "-Ur", "rm", "-rf", TURN], check=False)
     TURN = ""
@@ -632,7 +630,7 @@ def copilot_bash(call_id, arguments):
     except (ValueError, KeyError, TypeError) as error:
         result = "[harness] the tool call could not be read (%s). Send JSON with command and timeout_s." % error
     else:
-        print("$ " + command)
+        print(shown_command(command))
         append_line(TRANSCRIPT, "\n===== %s $ %s" % (label[:4], command))
         result = run_bash(command, timeout_s, label)
         append_line(TRANSCRIPT, result[-4000:])
@@ -697,7 +695,8 @@ def run_bash(command, timeout_s, label):
     if CONFIG["overlay"] and TURN == turn:
         # TURN differs only when the session ended while this command ran (with api = copilot commands run in a worker thread); the layer is applied and gone then.
         snapshot = os.path.join(STATE, "snap", label)
-        subprocess.run(["unshare", "-Ur", "cp", "-a", os.path.join(TURN, "upper"), snapshot], check=False)
+        # Not cp -a: that copies access lists too, and one that names a user the namespace does not know makes cp fail on every command [OBSERVED 2026-12-08, a directory with an entry for another user of the machine].
+        subprocess.run(["unshare", "-Ur", "cp", "-rP", "--preserve=timestamps,links", os.path.join(TURN, "upper"), snapshot], check=False)
     with open(full, "rb") as f:
         output = f.read().decode("utf-8", errors="replace")
     if len(output) > MAX_SENT_CHARS:
@@ -730,7 +729,7 @@ def on_sigterm(number, frame):
 def open_prompt():
     """Make the line the owner types at, when there is a terminal to type on.
 
-    Why: prompt_toolkit instead of input(), for three things input() cannot do: a paste of many lines is one message and not one message per line, what was typed before is kept in .nopilot/history (a plain file, per project) and offered again, and a line under the prompt shows the model and the newest meter line (left out inside tmux, where nopilot-tmux.sh has put the meter in the status line, which is there while the model works too). Enter sends; Alt-Enter (or Esc, then Enter) starts a new line. It takes the terminal only while the owner types; everything the harness prints is plain output that scrolls like any other.
+    Why: prompt_toolkit instead of input(), for three things input() cannot do: a paste of many lines is one message and not one message per line, what was typed before is kept in .nopilot/history (a plain file, per project) and offered again, and a line under the prompt shows the model and the newest meter line (left out inside tmux, where nopilot-tmux.sh has put the meter in the status line, which is there while the model works too). Enter sends; Alt-Enter (or Esc, then Enter) starts a new line; Ctrl-C drops what is typed, and at an empty prompt ends the session, as Ctrl-D does. It takes the terminal only while the owner types; everything the harness prints is plain output that scrolls like any other.
     In: nothing. Out: the session, whose prompt(text) returns what the owner typed.
     """
     from prompt_toolkit import PromptSession
@@ -745,6 +744,14 @@ def open_prompt():
         """Start a new line in the message instead of sending it. In: the key event. Out: nothing."""
         event.current_buffer.insert_text("\n")
 
+    @keys.add("c-c")
+    def drop_or_leave(event):
+        """Ctrl-C: drop what is typed, or leave when nothing is. Why: one key gets the owner out, without ending the session by a slip while a message is half written. In: the key event. Out: nothing."""
+        if event.current_buffer.text:
+            event.current_buffer.reset()
+        else:
+            event.app.exit(exception=EOFError)
+
     def newest_meter():
         """Give the text for the line under the prompt. In: nothing. Out: the model's name and the last line of meter.log."""
         last = ""
@@ -755,6 +762,18 @@ def open_prompt():
 
     return PromptSession(history=FileHistory(os.path.join(ROOT, "history")), auto_suggest=AutoSuggestFromHistory(),
                          completer=WordCompleter(["/undo"], sentence=True), key_bindings=keys, bottom_toolbar=None if os.environ.get("TMUX") else newest_meter, reserve_space_for_menu=2)
+
+
+def shown_command(command):
+    """Give the one line of a command that is printed in the chat.
+
+    Why: the chat is for following the work, and a command of many lines or many hundred characters pushes the answer off the screen. The whole command is in transcript.log and in the step.
+    In: the command. Out: "$ " and its first line, cut to the width of the terminal, with "…" where something was left out.
+    """
+    width = shutil.get_terminal_size((120, 24)).columns - 3
+    first = command.strip().split("\n")[0]
+    cut = len(first) > width or "\n" in command.strip()
+    return "$ " + first[:width] + (" …" if cut else "")
 
 
 def interrupt_turn():
@@ -869,10 +888,8 @@ def main():
         else:
             try:
                 user_text = typed.prompt("\nnopilot> ") if typed else input("\nnopilot> ")
-            except KeyboardInterrupt:
-                # Ctrl-C at the prompt drops what was typed; Ctrl-D ends the session.
-                continue
-            except EOFError:
+            except (KeyboardInterrupt, EOFError):
+                # Ctrl-D ends the session, and so does Ctrl-C at an empty prompt; with something typed, Ctrl-C only drops it (open_prompt).
                 return
         if not user_text.strip():
             if one_shot:
@@ -886,7 +903,6 @@ def main():
         if CONFIG["overlay"]:
             open_turn(step_id)
         sent_back_empty = False
-        asked_to_confirm = False
         if CONFIG["api"] == "copilot" and not COPILOT:
             copilot_start(system_prompt, "-c" in sys.argv[1:])
 
@@ -930,12 +946,6 @@ def main():
                     save_step(answer["items"] + [{"role": "user", "content": note}])
                     sent_back_empty = True
                     continue
-                if not calls and CONFIG["confirm"] and not asked_to_confirm:
-                    note = "[harness] you answered without calling the tool. If you are finished, give your final answer once more, complete. If you are not, continue working."
-                    append_line(TRANSCRIPT, note)
-                    save_step(answer["items"] + [{"role": "user", "content": note}])
-                    asked_to_confirm = True
-                    continue
                 if not calls:
                     save_step(answer["items"])
                     break
@@ -949,7 +959,7 @@ def main():
                     except (ValueError, KeyError, TypeError) as error:
                         result = "[harness] the tool call could not be read (%s). Send JSON with command and timeout_s." % error
                     else:
-                        print("$ " + command)
+                        print(shown_command(command))
                         append_line(TRANSCRIPT, "\n===== %04d $ %s" % (upcoming, command))
                         result = run_bash(command, timeout_s, "%04d-%d" % (upcoming, index))
                         append_line(TRANSCRIPT, result[-4000:])

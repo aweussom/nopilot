@@ -77,3 +77,11 @@ Things tried or considered and dropped, with the reason. Read before proposing a
 **Why not:** the cautious default left the thinking out, so models that think between tool calls were not shown their own reasons, and nothing failed loudly to say so: Ollama accepts a request without it. The setting that would have fixed it was only set for one profile. Found by reading how pi, OpenCode and qwen-code treat DeepSeek, after DeepSeek V4.1 Flash answered none of six questions.
 
 **Would change the verdict:** an endpoint that refuses a field it sent itself. Then that field is named in `extra`-style configuration for that endpoint, not filtered for all.
+
+## Asking the model whether its answer is final (`confirm`)
+
+**Verdict:** built 2026-12-08, removed the same day. The code is in commit `665e7bf`.
+
+**Why not:** it was made for GLM 5.3 Flash stopping in the middle of the work. In round nl9 the question was asked in 5 of 7 attempts and the result was 5 of 7 with it and without it. The cause was elsewhere: the model was not handed its own earlier thinking. With that fixed it passed 7 of 7 without `confirm` [OBSERVED 2026-12-08 by the bench session, `mail/0039-from-bench.md`]. A remedy built before the cause was known.
+
+**Would change the verdict:** a model that, with its thinking sent back, still ends turns in the middle of the work.

@@ -13,9 +13,13 @@ S=nopilot-$(basename "$PWD")
 if tmux has-session -t "$S" 2>/dev/null; then
   exec tmux attach -t "$S"
 fi
-tmux new-session -d -x "$(tput cols)" -y "$(tput lines)" -s "$S" -n chat "python3 $HERE/nopilot.py $*; echo 'nopilot has stopped. Enter closes.'; read"
-sleep 1
-tmux new-window -t "$S" -n context "watch -n 1 -t 'readlink $D; cat $D/context.txt'"
+tmux new-session -d -x "$(tput cols)" -y "$(tput lines)" -s "$S" -n context "watch -n 1 -t 'readlink $D; cat $D/context.txt'"
+# Scrolling back: the mouse wheel scrolls (hold Shift to select text with the mouse), and the chat keeps 50,000 lines. The limit only counts for panes made after it is set, which is why the chat window is not the one the session is made with.
+tmux set-option -t "$S" mouse on
+tmux set-option -t "$S" history-limit 50000
+# When the harness ends, the whole session goes with it, so there is one thing to leave and not four. After an error the message stays until Enter.
+tmux new-window -t "$S" -n chat "python3 $HERE/nopilot.py $*; code=\$?; if [ \$code -ne 0 ]; then echo \"nopilot stopped with exit code \$code. Enter closes.\"; read; fi; tmux kill-session -t '$S'"
+tmux swap-window -s "$S:chat" -t "$S:context"
 tmux new-window -t "$S" -n meter "tail -n 50 -F $D/meter.log"
 tmux new-window -t "$S" -n log "tail -n 200 -F $D/transcript.log"
 tmux set-option -t "$S" status-interval 2

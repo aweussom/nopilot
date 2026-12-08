@@ -212,17 +212,10 @@ project = make_project()
 nopilot(project, ["-p"], "task", [{"say": ""}, {"say": ""}, "echo never > a.txt"])
 check("a second empty answer in a row ends the turn", len(SCRIPT), 1)
 
-# confirm = on: the first answer without a command is asked about once; without it the same answer ends the turn.
+# An answer with text and no command ends the turn.
 project = make_project()
-os.environ["NOPILOT_CONFIRM"] = "on"
-nopilot(project, ["-p"], "task", [{"say": "thinking that leaked into the answer"}, "echo changed > a.txt", None])
-del os.environ["NOPILOT_CONFIRM"]
-with open(os.path.join(project, "a.txt"), encoding="utf-8") as f:
-    check("confirm = on lets the model go on after a stray answer", f.read(), "changed\n")
-check("and asks only once in the turn", SCRIPT, [])
-project = make_project()
-nopilot(project, ["-p"], "task", [{"say": "thinking that leaked into the answer"}, "echo never > a.txt"])
-check("without confirm the first answer ends the turn", len(SCRIPT), 1)
+nopilot(project, ["-p"], "task", [{"say": "an answer"}, "echo never > a.txt"])
+check("an answer without a command ends the turn", len(SCRIPT), 1)
 
 # Every answer is streamed. Here: the pieces become one whole stored message, and the meter keeps its numbers.
 project = make_project()
