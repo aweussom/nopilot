@@ -43,6 +43,7 @@ The section is chosen with NOPILOT_PROFILE, or with "profile" in the [default] s
               not know, for example {"cache_control": {"type": "ephemeral"}} for Claude models on OpenRouter.
               Provider quirks live here, in the owner's file, and not in the code.
   confirm     optional: "on" asks the model once per turn, the first time it answers without calling the tool, to give its final answer again or to go on. For models that stop in the middle of the work: a local model's reasoning was split by the server so that the rest of it arrived as the answer, and the harness took it for the final one [OBSERVED 2026-12-08 by the bench session, GLM 5.3 Flash through Ollama]. Costs one request per turn. Off by default until it is measured. Not used with api = copilot, where the SDK decides when a turn is over.
+  stream      optional, for api = chat: "on", or a number of seconds. The answer is then read as it is written. The model's thinking is shown while it comes (on a terminal, and in transcript.log for tail -F), and a request is given up and tried again when nothing at all has arrived for that many seconds (180 with "on"), where a request that is not streamed is waited for up to 900 s whether or not anything is happening. The step stored and the meter are the same as without it.
   pass_back   optional comma-separated extra fields of the model's message to send back to it, for example
               reasoning_content. Steps always store the whole message; this only decides what is sent.
 An environment variable NOPILOT_<KEY IN CAPITALS> overrides the file, so a benchmark runner can set the model.
@@ -122,7 +123,7 @@ def load_config():
     if profile and not parser.has_section(profile):
         sys.exit("nopilot: no section [%s] in %s" % (profile, path))
     config = {}
-    for key in ("base_url", "model", "api_key", "effort", "price", "max_steps", "prompt", "pass_back", "api", "overlay", "extra", "python_env", "confirm"):
+    for key in ("base_url", "model", "api_key", "effort", "price", "max_steps", "prompt", "pass_back", "api", "overlay", "extra", "python_env", "confirm", "stream"):
         from_file = parser.get(profile, key, fallback="") if profile else ""
         config[key] = os.environ.get("NOPILOT_" + key.upper(), from_file).strip()
     if not config["model"]:
@@ -132,6 +133,9 @@ def load_config():
     if config["confirm"] not in ("", "on", "off"):
         sys.exit("nopilot: confirm must be on or off, not %r" % config["confirm"])
     config["confirm"] = "" if config["confirm"] == "off" else config["confirm"]
+    if config["stream"] not in ("", "on", "off") and not config["stream"].isdigit():
+        sys.exit("nopilot: stream must be on, off or a number of seconds, not %r" % config["stream"])
+    config["stream"] = {"off": "", "on": "180"}.get(config["stream"], config["stream"])
     if config["overlay"] not in ("", "apply", "keep", "off"):
         sys.exit("nopilot: overlay must be apply, keep or off, not %r" % config["overlay"])
     config["overlay"] = {"": "apply", "off": ""}.get(config["overlay"], config["overlay"])
@@ -521,7 +525,7 @@ def call_model(messages):
     """Send one request, in the form the configured api wants, and return the parsed answer.
 
     Why: plain urllib, so the harness has no packages to install. Rate limits, server errors and failed
-    connections are retried three times; anything else stops the run with the server's own words.
+    connections are retried three times; anything else stops the run with the server's own words. With stream set, a silence longer than the limit counts as a failed connection, and what had arrived of that answer is dropped.
     With api = responses the request is stateless (store false, encrypted reasoning included), so that
     context.txt and not the provider's stored conversation decides what the model sees.
     In: message list, the system prompt first. Out: the response as a dict.
@@ -540,6 +544,12 @@ def call_model(messages):
         url = CONFIG["base_url"].rstrip("/") + "/chat/completions"
     if CONFIG["extra"]:
         body.update(json.loads(CONFIG["extra"]))
+    streamed = bool(CONFIG["stream"]) and CONFIG["api"] != "responses"
+    if streamed:
+        body["stream"] = True
+        body["stream_options"] = {"include_usage": True}
+    # The timeout is per read. For a whole answer that is the wait for all of it; for a streamed one it is the longest silence allowed.
+    wait = int(CONFIG["stream"]) if streamed else 900
     key = CONFIG["api_key"]
     request = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), method="POST")
     request.add_header("Content-Type", "application/json")
@@ -547,7 +557,9 @@ def call_model(messages):
         request.add_header("Authorization", "Bearer " + key)
     for attempt in (1, 2, 3, 4):
         try:
-            with urllib.request.urlopen(request, timeout=900) as response:
+            with urllib.request.urlopen(request, timeout=wait) as response:
+                if streamed:
+                    return read_stream(response)
                 return json.loads(response.read().decode("utf-8"))
         except urllib.error.HTTPError as error:
             text = error.read().decode("utf-8", errors="replace")
@@ -560,6 +572,70 @@ def call_model(messages):
                 sys.exit("nopilot: no answer from %s: %s" % (url, error))
             print("nopilot: no answer from the endpoint (%s), waiting %d s" % (error, 15 * attempt), file=sys.stderr)
             time.sleep(15 * attempt)
+
+
+def merge_delta(whole, delta):
+    """Add one piece of a streamed message to what has been gathered so far.
+
+    Why: a streamed answer comes as many small dicts shaped like the whole message. Text grows by being joined; everything else (ids, names, types, signatures) is given once, or repeated unchanged, and is set. Lists hold tool calls or reasoning details whose pieces say which entry they belong to with "index". The result must be exactly the message a request that is not streamed would have given, because it is stored and sent back.
+    In: the dict gathered so far (changed in place), one delta. Out: nothing.
+    """
+    for key, value in delta.items():
+        if value is None:
+            continue
+        if isinstance(value, str) and key in ("content", "reasoning", "reasoning_content", "arguments", "text", "summary", "data"):
+            whole[key] = (whole.get(key) or "") + value
+        elif isinstance(value, dict):
+            whole.setdefault(key, {})
+            merge_delta(whole[key], value)
+        elif isinstance(value, list) and value and all(isinstance(entry, dict) for entry in value):
+            entries = whole.setdefault(key, [])
+            for entry in value:
+                index = entry.get("index", len(entries) - 1 if entries else 0)
+                while len(entries) <= index:
+                    entries.append({})
+                merge_delta(entries[index], entry)
+        else:
+            whole[key] = value
+
+
+def read_stream(response):
+    """Read a streamed chat answer to its end and give it in the form of one that was not streamed.
+
+    Why: so the rest of the harness does not know the difference. While reading, the model's thinking is written out as it comes: to the terminal when there is one, and to transcript.log, so the owner sees that the model is at work and what it is at. The answer's own text is printed by the loop when it is whole, as before. The usage comes in the last piece, because the request asks for it; that keeps the meter.
+    In: the open HTTP response. Out: dict with choices (one message, finish_reason) and usage.
+    """
+    message = {}
+    finish_reason = None
+    usage = {}
+    thinking_shown = False
+    show = sys.stdout.isatty()
+    for raw in response:
+        line = raw.decode("utf-8", errors="replace").strip()
+        if not line.startswith("data:") or line == "data: [DONE]":
+            continue
+        chunk = json.loads(line[5:])
+        if chunk.get("error"):
+            sys.exit("nopilot: the endpoint reported an error in the middle of an answer: %s" % json.dumps(chunk["error"])[:2000])
+        if chunk.get("usage"):
+            usage = chunk["usage"]
+        for choice in chunk.get("choices") or []:
+            delta = choice.get("delta") or {}
+            thinking = delta.get("reasoning") or delta.get("reasoning_content") or ""
+            if thinking:
+                with open(TRANSCRIPT, "a", encoding="utf-8") as f:
+                    f.write(thinking if thinking_shown else "\n===== thinking\n" + thinking)
+                if show:
+                    sys.stdout.write("\033[2m" + thinking + "\033[0m")
+                    sys.stdout.flush()
+                thinking_shown = True
+            merge_delta(message, delta)
+            finish_reason = choice.get("finish_reason") or finish_reason
+    if thinking_shown:
+        append_line(TRANSCRIPT, "")
+        if show:
+            print()
+    return {"choices": [{"message": message, "finish_reason": finish_reason}], "usage": usage}
 
 
 def read_answer(response):

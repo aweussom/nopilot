@@ -38,11 +38,11 @@ Things tried or considered and dropped, with the reason. Read before proposing a
 
 ## Streaming
 
-**Verdict:** dropped from the plan, 2026-12-07.
+**Verdict:** dropped from the plan 2026-12-07, built 2026-12-08 as the setting `stream`, off by default. This entry stays for what was wrong in it.
 
-**Why not:** the tmux windows already show commands and output as they happen. Aider lost its cost figures when streaming [DOCUMENTED aider.chat caching page, via a summary], and the meter is the point of this harness.
+**Why not, as written on 2026-12-07:** the tmux windows already show commands and output as they happen. Aider lost its cost figures when streaming [DOCUMENTED aider.chat caching page, via a summary], and the meter is the point of this harness.
 
-**Would change the verdict:** answers long enough that waiting for them whole is a nuisance in daily use.
+**What changed the verdict:** the owner wants to use the harness interactively, and a request that is not streamed is waited for up to 900 s with nothing to show whether the model is at work; in bench round nl7 one attempt waited 628 s for an Ollama that was not running [OBSERVED 2026-12-08 by the bench session]. The cost figures are not lost: Ollama and OpenRouter both send the usage in the last piece when asked with `stream_options` [OBSERVED 2026-12-08]. The reason given on 2026-12-07 was taken from a summary of another harness and not checked here.
 
 ## PowerShell 7 as the one tool
 

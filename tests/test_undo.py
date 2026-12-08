@@ -10,8 +10,9 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 import threading
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 for s in (sys.stdout, sys.stderr):
     s.reconfigure(encoding="utf-8", errors="replace")
@@ -30,13 +31,42 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         """Serve one chat request. Why: the harness needs nothing more from an endpoint. In: the request. Out: JSON."""
-        self.rfile.read(int(self.headers["Content-Length"]))
+        asked = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         entry = SCRIPT.pop(0)
+        if entry == "stall":
+            # Start an answer and then say nothing, to see the harness give up on the silence and ask again.
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            self.wfile.write(b'data: {"choices": [{"delta": {"role": "assistant", "reasoning": "hm"}}]}\n\n')
+            self.wfile.flush()
+            time.sleep(6)
+            return
         message = {"role": "assistant", "content": "done"}
         if isinstance(entry, dict):
             message = {"role": "assistant", "content": entry["say"]}
         elif entry is not None:
             message = {"role": "assistant", "content": "", "tool_calls": [{"id": "c%d" % len(SCRIPT), "type": "function", "function": {"name": "bash", "arguments": json.dumps({"command": entry, "timeout_s": 20})}}]}
+        if asked.get("stream"):
+            # The same message in pieces: thinking in two, text in two, and the tool call's arguments cut in the middle.
+            pieces = [{"role": "assistant", "reasoning": "think"}, {"reasoning": "ing"}]
+            text = message["content"]
+            pieces += [{"content": text[:len(text) // 2]}, {"content": text[len(text) // 2:]}]
+            for call in message.get("tool_calls", []):
+                arguments = call["function"]["arguments"]
+                pieces.append({"tool_calls": [{"index": 0, "id": call["id"], "type": "function", "function": {"name": "bash", "arguments": arguments[:7]}}]})
+                pieces.append({"tool_calls": [{"index": 0, "function": {"arguments": arguments[7:]}}]})
+            lines = ["data: " + json.dumps({"choices": [{"delta": piece}]}) for piece in pieces]
+            lines.append("data: " + json.dumps({"choices": [{"delta": {}, "finish_reason": "stop"}]}))
+            lines.append("data: " + json.dumps({"choices": [], "usage": {"prompt_tokens": 11, "completion_tokens": 7}}))
+            lines.append("data: [DONE]")
+            body = ("\n\n".join(lines) + "\n\n").encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
         body = json.dumps({"choices": [{"message": message, "finish_reason": "stop"}], "usage": {}}).encode("utf-8")
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -104,7 +134,7 @@ def check(case, got, wanted):
         print("        is %r, should be %r" % (got, wanted))
 
 
-server = HTTPServer(("127.0.0.1", 0), Handler)
+server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
 PORT = server.server_address[1]
 threading.Thread(target=server.serve_forever, daemon=True).start()
 
@@ -199,6 +229,30 @@ check("and asks only once in the turn", SCRIPT, [])
 project = make_project()
 nopilot(project, ["-p"], "task", [{"say": "thinking that leaked into the answer"}, "echo never > a.txt"])
 check("without confirm the first answer ends the turn", len(SCRIPT), 1)
+
+# stream: the pieces of a streamed answer become the same step and the same commands, and the meter keeps its numbers.
+project = make_project()
+start = tree(project)
+os.environ["NOPILOT_STREAM"] = "on"
+nopilot(project, ["-p"], "task", [TURN_ONE, None])
+check("a streamed turn changes the project as a whole one does", tree(project), after_one)
+with open(os.path.join(project, ".nopilot", "latest", "steps", "0002.json"), encoding="utf-8") as f:
+    stored = json.load(f)["messages"][0]
+check("the stored message is whole", (stored.get("reasoning"), json.loads(stored["tool_calls"][0]["function"]["arguments"])["command"]), ("thinking", TURN_ONE))
+with open(os.path.join(project, ".nopilot", "latest", "meter.log"), encoding="utf-8") as f:
+    check("the meter has the usage from the last piece", "context 11 tokens" in f.read(), True)
+with open(os.path.join(project, ".nopilot", "latest", "transcript.log"), encoding="utf-8") as f:
+    check("the thinking is in transcript.log", "===== thinking\nthinking\n" in f.read(), True)
+
+# A stream that goes silent is given up after the limit and the request is sent again.
+project = make_project()
+os.environ["NOPILOT_STREAM"] = "2"
+began = time.time()
+output = nopilot(project, ["-p"], "task", ["stall", "echo changed > a.txt", None])
+del os.environ["NOPILOT_STREAM"]
+with open(os.path.join(project, "a.txt"), encoding="utf-8") as f:
+    check("a silent stream is given up and asked again", f.read(), "changed\n")
+check("and that is said on stderr", "no answer from the endpoint" in output, True)
 
 print("%d failed" % len(FAILED))
 sys.exit(1 if FAILED else 0)
