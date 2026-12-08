@@ -44,7 +44,7 @@ def send(config, messages, tool, on_thinking, on_text):
 def send_chat(client, config, messages, tool, rest, on_thinking, on_text):
     """One /chat/completions request. Why and Out: see send. In: the client, and send's arguments taken apart.
 
-    Thinking has no event of its own in the package's stream; it is in the raw pieces, in the field reasoning [OBSERVED 2026-12-08 with Ollama and OpenRouter].
+    Thinking has no event of its own in the package's stream; it is in the raw pieces, in the field reasoning [OBSERVED 2026-12-08 with Ollama and OpenRouter] or reasoning_content [DOCUMENTED NoLlama docs/API.md; not yet run].
     """
     body = dict(rest)
     if config["effort"]:
@@ -57,10 +57,15 @@ def send_chat(client, config, messages, tool, rest, on_thinking, on_text):
                 on_text(event.delta)
             if event.type != "chunk" or not event.chunk.choices:
                 continue
-            piece = (event.chunk.choices[0].delta.model_extra or {}).get("reasoning") or ""
+            extras = event.chunk.choices[0].delta.model_extra or {}
+            piece = extras.get("reasoning") or extras.get("reasoning_content") or ""
             if piece:
                 on_thinking(piece)
-        completion = stream.get_final_completion()
+        try:
+            completion = stream.get_final_completion()
+        except openai.LengthFinishReasonError as error:
+            # The package refuses to hand over an answer that was cut at the output limit, and raises with the answer inside. The loop wants it: it tells the model that it was cut [OBSERVED 2026-12-08 by the bench session: a traceback at NoLlama's limit of 4,096 answer tokens, mail/0045-from-bench.md].
+            completion = error.completion
     if not completion.choices:
         sys.exit("nopilot: the endpoint sent no choices: %s" % completion.model_dump_json()[:2000])
     kept = completion.choices[0].message.model_dump(exclude_none=True)

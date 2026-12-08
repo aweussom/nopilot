@@ -63,7 +63,8 @@ class Handler(BaseHTTPRequestHandler):
                 pieces.append({"tool_calls": [{"index": 0, "function": {"arguments": arguments[7:]}}]})
             head = {"id": "c1", "object": "chat.completion.chunk", "created": 1, "model": "scripted"}
             lines = ["data: " + json.dumps(dict(head, choices=[{"index": 0, "delta": piece}])) for piece in pieces]
-            lines.append("data: " + json.dumps(dict(head, choices=[{"index": 0, "delta": {}, "finish_reason": "stop"}])))
+            cut = isinstance(entry, dict) and entry.get("cut")
+            lines.append("data: " + json.dumps(dict(head, choices=[{"index": 0, "delta": {}, "finish_reason": "length" if cut else "stop"}])))
             lines.append("data: " + json.dumps(dict(head, choices=[], usage={"prompt_tokens": 11, "completion_tokens": 7, "total_tokens": 18})))
             lines.append("data: [DONE]")
             body = ("\n\n".join(lines) + "\n\n").encode("utf-8")
@@ -211,6 +212,15 @@ check("the scripted endpoint was asked three times", SCRIPT, [])
 project = make_project()
 nopilot(project, ["-p"], "task", [{"say": ""}, {"say": ""}, "echo never > a.txt"])
 check("a second empty answer in a row ends the turn", len(SCRIPT), 1)
+
+# An answer cut at the endpoint's output limit is sent back with a note, and the model goes on.
+project = make_project()
+output = nopilot(project, ["-p"], "task", [{"say": "half an ans", "cut": True}, "echo changed > a.txt", None])
+with open(os.path.join(project, "a.txt"), encoding="utf-8") as f:
+    check("an answer cut at the output limit does not end the run", f.read(), "changed\n")
+check("and no traceback is printed", "Traceback" in output, False)
+with open(os.path.join(project, ".nopilot", "latest", "steps", "0002.json"), encoding="utf-8") as f:
+    check("the model is told that it was cut", "cut off at the output limit" in json.load(f)["messages"][-1]["content"], True)
 
 # An answer with text and no command ends the turn.
 project = make_project()
