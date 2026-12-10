@@ -1,6 +1,6 @@
 # nopilot
 
-A small harness for letting a model work in a project: one `bash` tool, a history the model can edit, and a meter. Harnesses usually decide a great deal for the model: which tools, which workflow, when to compact. This one decides almost nothing and keeps everything it knows as plain files, so the model and you read and change the same state with `cat`, `rg` and `sed`.
+A small harness for letting a model work in a project: one `bash` tool with a full Python toolbox behind it, a history the model can edit, and a meter. Harnesses usually decide a great deal for the model: which tools, which workflow, when to compact. This one decides almost nothing and keeps everything it knows as plain files, so the model and you read and change the same state with `cat`, `rg` and `sed`.
 
 Three Python files. `nopilot.py` is the loop, the steps, the overlay and undo. `api_openai.py` and `api_copilot.py` are all it knows about talking to a model. About 1,200 lines together.
 
@@ -9,6 +9,7 @@ Runs on Linux (WSL included). The atomic rename it relies on is a Linux promise,
 ## What it does
 
 - **One tool.** The model gets `bash` and nothing else. A new ability is a command on its PATH.
+- **A Python toolbox on that PATH.** `python`, `pytest`, `ruff`, `mypy`, `ipython`, profilers and common libraries are there from the first command, about 80 packages, so the model writes and runs a script where another harness would need a tool for the job. A project's own environment comes first.
 - **Steps are never changed.** Every message and every command's output is a file, `steps/NNNN.json`. One file, `context.txt`, decides which steps the model is shown next, and the model may edit it.
 - **A meter.** Every request is logged with context size, cached tokens, session totals and cost, and the model is shown the same line.
 - **Undo per turn.** The model works on an overlay of the project. Its changes reach the real files when it hands the word back to you, and `/undo` takes the latest turn back.
@@ -118,8 +119,9 @@ Each start makes a new session directory, `.nopilot/sessions/<date>-<time>-<mill
 
 Changes to what the model is told count only with numbers. The bench is seven bug-fixing tasks with hidden tests, run by a separate session.
 
-- GPT-6 Luna and Claude Haiku 5.5 each passed 7 of 7 on commit `4a71b5d`, one attempt per task [OBSERVED 2026-12-08 by the bench session].
-- In more than 150 attempts no model edited `context.txt` to trim its own history. The seven tasks are short; whether a model prunes on a long task is not known.
+- Five cloud models passed 7 of 7, one attempt per task: GPT-6 Luna, Claude Haiku 5.5, Claude Opus 5.5, GLM 5.3 Flash and DeepSeek V4.1 Flash; GPT-6.2 Sol passed 6 of 7 [OBSERVED 2026-12-08 by the bench session, on commits `4a71b5d` to `38f2a06`].
+- Two local models on an Intel Arc Pro B60 through [NoLlama](https://github.com/aweussom/NoLlama): Qwen3-Coder 30B passed 1 of 7, and Muse Glimmer 30B, which thinks, 3 of 7 with five of its seven attempts stopped by a time limit set for cloud speeds [OBSERVED 2026-12-08 and 2026-12-09 by the bench session]. What a local model does with enough time is not measured yet.
+- In more than 200 attempts no model edited `context.txt` to trim its own history. The seven tasks are short; whether a model prunes on a long task is not known.
 - Sending the model's thinking back mattered more than anything else tried. GLM 5.3 Flash on the seven tasks: 5 of 7 passed in 539 steps and 30.0M input tokens without it, 7 of 7 in 185 steps and 4.6M with it [OBSERVED 2026-12-08 by the bench session, one attempt per task].
 - The same change against a sentence in the prompt: DeepSeek V4.1 Flash answered 0 of 6 questions without it and 4 of 6 with it, and a sentence added to the prompt changed nothing in either case [OBSERVED 2026-12-08 by the bench session, one attempt per cell].
 

@@ -44,3 +44,5 @@ effort = high
 # NoLlama (github.com/aweussom/NoLlama) on an Intel GPU, OpenAI API. No key. The model name is as GET /v1/models lists it.
 base_url = http://127.0.0.1:11435/v1
 model = Qwen3-Coder-30B-A3B-Instruct@GPU
+# NoLlama's default is 4,096 answer tokens, thinking included. For a model that thinks, send more, and leave room for the prompt in the pool:
+# extra = {"max_tokens": 16384}
