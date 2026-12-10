@@ -1,5 +1,50 @@
 # TODO
 
+Tidied 2026-12-10: what is open comes first, the dated history with its figures follows unchanged. Boxes that later work had overtaken are gone: the runner exists and has run thirteen rounds, `raw-client-gone-loop` has been attempted many times, and the arms A, B and C rested on `prompts/` and `show`/`put`, which were removed (`TODONT.md`).
+
+The bench lives on the Windows side and is run by another session; this one does not read it. Messages go through `mail/`. The owner starts rounds. Settings are in `~/.config/nopilot/nopilot.ini` (mode 600, outside the repository).
+
+## Open
+
+### Waiting
+
+- [x] The NoLlama session's answer on two things from round nl13 (`mail/0068-from-nollama.md`). The ceiling for Muse Glimmer 30B on the B60 is the model's own 131,072 tokens, not the pool: the KV cost is 16.7 KiB a token, linear from 3,554 to 42,658 prompt tokens, so the 3 GiB pool holds about 188,000 [OBSERVED 2026-12-10 by the NoLlama session, bare genai without NoLlama]. The earlier estimate of about 60,000 was arithmetic for a full-precision cache, not a measurement. Nothing is refused below the model's limit; what grows is prefill on an uncached prompt, 3 s at 3,554 tokens and 42 s at 42,658. Nothing above 42,658 is measured there, and nothing above 131,072 is tried.
+- [ ] Bounding Glimmer's thinking. Its template has `reasoning_strength`, `high` when not set; NoLlama passes nothing to it and ignores `reasoning_effort`, so every NoLlama round, nl13 included, ran at `high` [OBSERVED 2026-12-10 by the NoLlama session, read in the template]. Passing nopilot's `effort` through is a small change in NoLlama and the owner's call. Whether a lower strength shortens the thinking, and whether that helps on the tasks, is not measured. Whether Ollama's own renderer for Glimmer reaches the same setting is not known.
+- [x] Muse Glimmer 30B on the owner's RTX 5090 (32 GB): round nl14, 6 of 7, no attempt at the limit. Figures at the end of the history.
+- [x] A round on the B60 through NoLlama with a time limit set for local speeds: round nl15, 3 of 7 as nl13, so the limit was not what held nl13 back. Figures at the end of the history.
+- [ ] Why Muse Glimmer passes 6 of 7 on the 5090 through Ollama and 3 of 7 on the B60 through NoLlama when time no longer decides. What differs: prompt rendering (Ollama's own renderer against the model's Jinja template), sampling (temperature 1 against greedy), quantization and server. One attempt per task on each side, so part of it may be chance. The cheapest single change to try is the sampling, which nopilot can send through `extra`. Asked of the bench in `mail/0077-from-tommy.md`: nl15 again with temperature 1, top_k 64 and top_p 0.95 [owner, 2026-12-10].
+- [ ] The timer clock in this WSL runs about 8 per cent slow against the wall clock (60 s of `CLOCK_MONOTONIC` took 64.872 s) [OBSERVED 2026-12-10, one measurement at rest]. Every bench limit, `silence` and command timeout has therefore been about 8 per cent longer than its number. Told to the bench in `mail/0075-from-tommy.md`. Whether it is steady is not known.
+
+### Measure
+
+- [ ] Six attempts per task. Every round from nl9 on is one attempt per task (GLM 5.3 Flash, DeepSeek V4.1 Flash, GPT-6.2 Sol and Claude Opus 5.5 through Copilot, Qwen3-Coder, Muse Glimmer), so their pass counts are thin.
+- [ ] The present wording of the two earned sentences in `prompt.md`. Their forerunners were measured (24 of 24 against 15 of 18 on one task); the wording now in the file is the owner's and is not.
+- [ ] Per attempt: whether the model edited `context.txt` at all, and the cached share of input tokens. A model that never prunes makes this an ordinary bash-only harness; that is a finding, not a failure. The cached share is what tells whether pruning by the model pays.
+- [ ] One long task. The seven bugs are too short to give a model a reason to prune, and OpenCode's 42 of 42 leaves no room above; they can only show "not worse".
+- [ ] Look up: does Ollama cut the context silently for `:cloud` models [GUESS].
+
+### Written, never run for real
+
+- [ ] An answer cut at the output limit, taken from the package's exception and reported to the model: seen against the scripted endpoint only, not against NoLlama, where it first happened.
+- [ ] Ctrl-C with `api = copilot`. It aborts the SDK's session; that path has not been run.
+- [ ] `nopilot-tmux.sh` on the owner's screen: the thinking pane and the meter in the status line have only been seen in a detached tmux.
+
+### Abilities as commands, not tools
+
+Each would be a command on the model's PATH, named in one line of `prompt.md`. Look the API up before writing; nothing below is verified.
+
+- [ ] `websearch <query>`: Ollama's web search API or DeepSeek's [GUESS that both exist in a usable form; look up endpoints, limits and what the owner's plans include].
+- [ ] `recall <query>`: semantic search over `steps/` using Ollama's embedding endpoint. Only if `rg` is shown to miss things in real sessions; see `TODONT.md`. If built: vectors as files beside the steps, computed once per step (steps never change, so nothing goes stale).
+
+### Later
+
+- [ ] A container or user-namespace wrapper for running on a machine that matters.
+- [ ] The owner's Mac Studio as a third local target.
+
+Background: Microsoft's Freehand paper (arXiv 2612.02442) found a harness of this shape ahead with frontier models and behind with what it calls lower-tier models (Sonnet 5.5, GPT-6 Sol, DeepSeek V4.1 Flash). It tested nothing in Luna's or Haiku's price class [DOCUMENTED abstract and project page; the tables only through a machine summary].
+
+## History
+
 State 2026-12-07: `nopilot.py`, `prompt.md`, `nopilot-tmux.sh` written. The loop, step files, `context.txt` edits, bad-line reporting, timeouts and the meter pass against `tests/fake_endpoint.py` [OBSERVED 2026-12-07]. One real task ran through local Ollama with `deepseek-v4.1-flash:cloud`: a one-line bug in a two-line file, fixed in five steps, tool calls and cached-token counts both worked [OBSERVED 2026-12-07]. The model did not touch `context.txt`, which a 1,600-token session gives it no reason to do. Nothing harder has run.
 
 Added later the same day, checked against the fake endpoint [OBSERVED 2026-12-07]: command output goes to a file under `out/` instead of a pipe (`sleep 30 & echo started` returns at once), an answer cut at the output limit is reported to the model instead of ending the turn, the model's message is stored whole and only the common fields are sent back (`pass_back` adds more), failed connections are retried, and `bin/show` and `bin/put` edit by line number and hash. The `show`/`put` lines in `prompt.md` are unmeasured; by `CLAUDE.md` they stay only if arm C below shows a gain.
@@ -47,41 +92,6 @@ Also 2026-12-08: profile `ollama-cloud`, Ollama's cloud models straight from `ht
 
 Python toolbox (`setup-python.sh`, `python-tools.txt`, 79 packages with dependencies): on the model's PATH after a project's own environment, named in the prompt together with a wishlist file. Scratch task, three attempts per model [OBSERVED 2026-12-08]: no `command not found` and no `No module named` in any of six attempts, where nearly every earlier attempt lost a step or two to `python` or `pytest` not existing; all six ran pytest. Nobody opened the package list and the wishlist stayed empty, which on a task this small says nothing yet. The gap this left (a project's interpreter has the project's packages and no pytest) is closed by `pyfallback/sitecustomize.py`, which the harness puts on `PYTHONPATH`: any interpreter of the toolbox's Python minor version gets the toolbox's packages after its own. With the bench's NoLlama interpreter: `-m pytest` works, numpy still comes from that interpreter, and outside the harness it has no pytest, so grading is unchanged [OBSERVED 2026-12-08]. A fix that imports a toolbox-only package would pass here and fail the grader; not seen. The console script `pytest` on the PATH still runs under the toolbox's interpreter. The prompt's first paragraph now lists the programs that are really installed (`{installed}`, filled at start); with `rg` named, GPT-6 Luna used it in 2 of 2 attempts.
 
-The bench lives on the Windows side and is run by another session; this one does not read it. Messages go through `mail/`. The runner's contract is in `mail/0001-from-bench.md`.
+2026-12-10, a local model on a fast card, round nl14: Muse Glimmer 30B (`muse-glimmer:latest`, Q4_K_M) on the owner's RTX 5090 through Ollama 0.40.21, `/v1/chat/completions`, context 131,072 as loaded, nopilot `e545c69`, `max_tokens` 16,384, no temperature sent, so Ollama's sampling (temperature 1, top_k 64, top_p 0.95), the seven tasks, one attempt each: 6 of 7, 403 steps, 13.16M input tokens, 137,784 output tokens, 35 minutes. No attempt reached the 900 s limit; the longest took 417 s. Largest context 70,541 tokens. The card held about 21.9 GB of 32.6 GB throughout, all of the model on the GPU [OBSERVED 2026-12-10 by the bench session, `mail/0070-from-bench.md`]. Against nl13 on the B60 (3 of 7, five attempts at the limit, 100 minutes) card, server, prompt rendering (Ollama's own renderer against the model's Jinja template), sampling (temperature 1 against greedy), quantization and the nopilot commit all differ at once, so the two rounds are not one comparison. The thinking was not shorter: 416 kB in all against 357 kB, so speed is what changed [INFERRED by the bench session from byte counts]. Before the round the bench session saw that Ollama reads earlier thinking from the field `reasoning` and ignores `reasoning_content`, and measured 82 tokens a second against about 20 on the B60 (`mail/0066-from-bench.md`). The one miss, `raw-client-gone-loop`, ended by itself after 48 steps with a fix the hidden test did not accept; why is not read. Not checked: raw call markup in the answers. One attempt per task, so the pass count is thin.
 
-Settings are in `~/.config/nopilot/nopilot.ini` (mode 600, outside the repository). The `[openai]` section has an empty `api_key` for the owner to fill in. Git is initialised; nothing is committed.
-
-## 1. First real runs
-
-- [ ] The owner tries `nopilot-tmux.sh` in tmux/byobu. It has not been started once: it needs a terminal.
-- [x] GPT-6 Luna: OpenAI refuses function tools on `/chat/completions` for it with reasoning on and names `/v1/responses` [OBSERVED 2026-12-07, the owner's report of the error]. `api = responses` added: stateless (`store` false, encrypted reasoning items stored in the step and sent back whole). One scratch attempt passed in 7 steps; the usage block carries cached tokens (6,624 of 7,059 on the last request) [OBSERVED 2026-12-07]. `effort` is sent as `reasoning.effort`; not yet tried with a value.
-- [ ] One attempt at `raw-client-gone-loop`.
-
-## 2. Measure
-
-- [ ] `run-tommy.sh` in the bench repository, modelled on `run-codex.sh`: fresh NoLlama copy per attempt, `nopilot.py -p < prompt.md` under `timeout 900`, graded by the hidden test.
-- [ ] GPT-6 Luna, six attempts on `raw-client-gone-loop`. Reference: OpenCode 6 of 6, Codex 1 of 6, Codex with a "do not stop early" line 4 of 6.
-- [ ] If that holds: all seven bugs, six attempts. Reference: OpenCode 42 of 42, Codex 37 of 42.
-- [ ] Record per attempt whether the model edited `context.txt` at all, and tokens in and out. A model that never prunes makes this an ordinary bash-only harness; that is a finding, not a failure.
-- [x] Arm files `prompts/a.md` and `prompts/b.md` written; proposed to the bench in `mail/0002-from-tommy.md`. They are derived from `prompt.md` by hand and must be redone when it changes.
-- [ ] Three arms, chosen with `NOPILOT_PROMPT`: A bare bash (no `context.txt` paragraph, no `show`/`put` lines), B with `context.txt`, C with `context.txt` and `show`/`put`. A sentence in `prompt.md` that shows no gain over the arm without it is removed.
-- [ ] Per attempt also: cached share of input tokens, edit commands that exited non-zero, and whether `put` was used at all. OpenCode 2.x removed its pruning of old tool output [DOCUMENTED opencode.ai/v2 migration guide, via a summary]; the cached share is what tells whether pruning by the model pays here.
-- [ ] One long task. The seven bugs are too short to give a model a reason to prune, and OpenCode's 42 of 42 leaves no room above; they can only show "not worse".
-- [ ] Look up: does Ollama cut the context silently for `:cloud` models [GUESS].
-- [x] Do DeepSeek and others want their thinking sent back during tool calls? Yes, and until 2026-12-08 the harness did not do it: only `role`, `content` and `tool_calls` went back unless `pass_back` named more, and only the OpenRouter profile did. Every round with DeepSeek and GLM through Ollama (nl6, nl7, the question test in `mail/0036-from-bench.md`) therefore ran with models that could not see their own earlier thinking. Now the stored message is sent back whole and `pass_back` is gone. [DOCUMENTED api-docs.deepseek.com/guides/thinking_mode: with tools, earlier reasoning_content is to be passed back, else 400. OBSERVED 2026-12-08: a word placed only in the thinking of an earlier turn was seen by DeepSeek V4.1 Flash (local Ollama) and GLM 5.3 Flash (ollama.com) when sent back as `reasoning` or `reasoning_content`, and not seen otherwise; pi, OpenCode and qwen-code all replay it, read in their sources. OBSERVED the same day: whole messages accepted over two commands by local Ollama and ollama.com with thinking present, by OpenRouter for Claude Haiku 5.5 with both `reasoning` and `reasoning_details`, and `/responses` unchanged.] Whether this changes how eager DeepSeek is, is not known [GUESS that it helps].
-- [x] Claude Haiku 5.5 runs through OpenRouter's OpenAI-compatible endpoint with `api = chat`, no third request form. Three settings carry it: `extra` (a JSON object merged into every request: `cache_control`, `provider.only` Anthropic, `usage.include`), `pass_back = reasoning_details`, and the meter showing the cost the provider reports. On the scratch task: passed in 7 steps for $0.0039, cache read on every step after the first (17,099 of 18,300 tokens on the last), steps 3 to 5 dropped from `context.txt` and the session continued without complaint, and a second attempt with `effort = medium` passed in 10 steps for $0.0053 [OBSERVED 2026-12-07]. Reasoning blocks come back also with no effort set. Both attempts saved a copy of the original file in `/tmp`, outside the project.
-
-Background: Microsoft's Freehand paper (arXiv 2612.02442) found a harness of this shape ahead with frontier models and behind with what it calls lower-tier models (Sonnet 5.5, GPT-6 Sol, DeepSeek V4.1 Flash). It tested nothing in Luna's or Haiku's price class [DOCUMENTED abstract and project page; the tables only through a machine summary].
-
-## 3. Abilities as commands, not tools
-
-Each is a script in `bin/` on the model's PATH, mentioned in one line of `prompt.md`. Look the API up before writing; nothing below is verified.
-
-- [ ] `websearch <query>`: Ollama's web search API or DeepSeek's [GUESS that both exist in a usable form; look up endpoints, limits and what the owner's plans include].
-- [ ] `recall <query>`: semantic search over `steps/` using Ollama's embedding endpoint. Only if `rg` is shown to miss things in real sessions; see `TODONT.md`. If built: vectors as files beside the steps, computed once per step (steps never change, so nothing goes stale).
-
-## 4. Later
-
-- [x] Sessions: each start is a new `.nopilot/sessions/<stamp>/`, `.nopilot/latest` points to it, `-c` continues it [OBSERVED 2026-12-07 against the fake endpoint: new, continued and two simultaneous sessions]. `nopilot-tmux.sh` follows `.nopilot/latest` but has still never been started.
-- [ ] A container or user-namespace wrapper for running on a machine that matters.
-- [x] Ctrl-C that stops the running command and returns to the prompt instead of ending the session. The turn ends like any other (changes written, `/undo` takes them back) and a `[harness]` step tells the model [OBSERVED 2026-12-08 on a pseudo-terminal with GPT-6 Luna: stopped during a request and during `sleep 100`, the command was gone, the next message was answered]. With `api = copilot` it aborts the session; that path has not been run.
+2026-12-10, the B60 with room, round nl15: Muse Glimmer 30B on the B60 through NoLlama `bf68bf2`, nopilot `e545c69`, greedy, `max_tokens` 16,384, the runner's limit raised from 900 s to 3,600 s, the seven tasks, one attempt each: 3 of 7, the same three tasks as nl13 and the same four failing. 655 steps, 35.3M input tokens, 225,820 output tokens, 3 h 36 min. Four of the failures ended by themselves or by other limits: one at the 3,600 s limit and one at the 200-step limit, both at contexts of about 120,000 tokens, near the model's 131,072. No request was given up by `silence`. In `raw-reload-503` the model cut its history in `context.txt` to steps 30 and 39 to 111, the first edit of `context.txt` in any bench round; the attempt still failed [OBSERVED 2026-12-10 by the bench session, `mail/0074-from-bench.md`]. So the time limit did not decide nl13, against what the bench session inferred then; nl14's 6 of 7 came with another renderer, sampling, quantization and server as well as speed, and these figures do not say which mattered. The bench session read the 3,907 s of the attempt stopped at the limit as nopilot running on after SIGTERM; the overshoot is the same 8.5 to 9 per cent as in nl13's five stopped attempts (978 to 982 s at a limit of 900), and the timer clock in this WSL measured 8.1 per cent slow the same day, so the signal came late and the harness did not ignore it [INFERRED, `mail/0075-from-tommy.md`].
