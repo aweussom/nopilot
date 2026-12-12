@@ -42,7 +42,9 @@ The section is chosen with NOPILOT_PROFILE, or with "profile" in the [default] s
   extra       optional: a JSON object merged into every request body, for what one provider wants and others do
               not know, for example {"cache_control": {"type": "ephemeral"}} for Claude models on OpenRouter.
               Provider quirks live here, in the owner's file, and not in the code.
+              One value is filled in by the harness: "seed": "fresh" is sent as a new random number with every request, for a server that otherwise starts each request from the same seed.
   silence     optional, for api = chat and api = responses: the number of seconds, 180 unless given, after which a request is given up and sent again when nothing at all has arrived. Answers are always read as they are written, and the model's thinking is shown while it comes (on a terminal, and in transcript.log for tail -F). With api = responses OpenAI gives a summary of the thinking, not the thinking.
+  stall       optional, for api = chat: the number of seconds, 600 unless given, after which a request is given up and sent again when pieces keep arriving but none of them holds thinking, text or a call. silence cannot see this case: a server may send empty pieces to keep the connection open while a long prompt is read in, and goes on sending them when its generation has hung. Set it longer than the longest wait for a first token that the endpoint can honestly need.
 An environment variable NOPILOT_<KEY IN CAPITALS> overrides the file, so a benchmark runner can set the model.
 
 Usage:
@@ -116,7 +118,7 @@ def load_config():
 
     Why: keys belong in one file in the owner's home directory, not in shell history or in the repository.
     The environment wins over the file so a runner can change model or effort per round without editing it.
-    In: nothing. Out: dict with base_url, model, api_key, effort, price, max_steps, prompt, api, overlay, extra, python_env
+    In: nothing. Out: dict with base_url, model, api_key, effort, price, max_steps, prompt, api, overlay, extra, python_env, silence, stall
     (strings, "" when unset).
     """
     path = os.path.expanduser("~/.config/nopilot/nopilot.ini")
@@ -126,7 +128,7 @@ def load_config():
     if profile and not parser.has_section(profile):
         sys.exit("nopilot: no section [%s] in %s" % (profile, path))
     config = {}
-    for key in ("base_url", "model", "api_key", "effort", "price", "max_steps", "prompt", "api", "overlay", "extra", "python_env", "silence"):
+    for key in ("base_url", "model", "api_key", "effort", "price", "max_steps", "prompt", "api", "overlay", "extra", "python_env", "silence", "stall"):
         from_file = parser.get(profile, key, fallback="") if profile else ""
         config[key] = os.environ.get("NOPILOT_" + key.upper(), from_file).strip()
     if not config["model"]:
@@ -136,6 +138,9 @@ def load_config():
     if config["silence"] and not config["silence"].isdigit():
         sys.exit("nopilot: silence must be a number of seconds, not %r" % config["silence"])
     config["silence"] = config["silence"] or "180"
+    if config["stall"] and not config["stall"].isdigit():
+        sys.exit("nopilot: stall must be a number of seconds, not %r" % config["stall"])
+    config["stall"] = config["stall"] or "600"
     if config["overlay"] not in ("", "apply", "off"):
         sys.exit("nopilot: overlay must be apply or off, not %r" % config["overlay"])
     config["overlay"] = {"": "apply", "off": ""}.get(config["overlay"], config["overlay"])

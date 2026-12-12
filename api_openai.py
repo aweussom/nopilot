@@ -5,6 +5,7 @@ Why: this file is everything nopilot knows about talking to OpenAI, OpenRouter a
 Two request forms: "chat" (/chat/completions) and "responses" (OpenAI's /responses, stateless: store false and encrypted reasoning included, so that context.txt and not the provider's stored conversation decides what the model sees). Both are streamed, and the model's thinking is handed to the caller piece by piece while it comes.
 """
 import json
+import random
 import sys
 import time
 
@@ -18,13 +19,16 @@ def send(config, messages, tool, on_thinking, on_text):
     """Send one request and give the answer in the one form the loop reads.
 
     Why: the two request forms say the same things with different names. The loop needs the text, the bash calls, whether the answer was cut at the output limit, and the token counts; the step file needs the model's own items as they came, so they can be sent back. Rate limits, server errors, failed connections and a silence longer than the limit are tried again three times, by this function and not by the package, so each wait is said on stderr; anything else stops the run with the server's own words. What had arrived of an answer that went silent is dropped, though the caller has been handed its pieces.
-    In: config (the harness's settings: base_url, model, api_key, api, effort, extra, silence), the message list with the system prompt first, the tool in chat form, a function that is given each piece of thinking as text, and one that is given each piece of the answer's text.
+    In: config (the harness's settings: base_url, model, api_key, api, effort, extra, silence, stall), the message list with the system prompt first, the tool in chat form, a function that is given each piece of thinking as text, and one that is given each piece of the answer's text.
     Out: dict with items (to store), text, calls (list of (id, arguments as JSON text)), cut_short, usage (in the chat form's names), result_item (function making the item that carries a command's output back).
     """
     # The read timeout is per read, so for a streamed answer it is the longest silence allowed.
     client = openai.OpenAI(base_url=config["base_url"], api_key=config["api_key"] or "none", max_retries=0,
                            timeout=openai.Timeout(float(config["silence"]), connect=30.0))
     rest = json.loads(config["extra"]) if config["extra"] else {}
+    if rest.get("seed") == "fresh":
+        # A server that starts every request from the same seed when none is sent draws the same random numbers each time; NoLlama does [OBSERVED 2026-12-10 by the NoLlama session]. One number per request, kept for its retries.
+        rest["seed"] = random.getrandbits(31)
     for attempt in (1, 2, 3, 4):
         try:
             if config["api"] == "responses":
@@ -49,6 +53,7 @@ def send_chat(client, config, messages, tool, rest, on_thinking, on_text):
     body = dict(rest)
     if config["effort"]:
         body["reasoning_effort"] = config["effort"]
+    last_piece = time.monotonic()
     with client.chat.completions.stream(model=config["model"], messages=messages, tools=[tool], extra_body=body,
                                         stream_options={"include_usage": True}) as stream:
         for event in stream:
@@ -61,6 +66,12 @@ def send_chat(client, config, messages, tool, rest, on_thinking, on_text):
             piece = extras.get("reasoning") or extras.get("reasoning_content") or ""
             if piece:
                 on_thinking(piece)
+            delta = event.chunk.choices[0].delta
+            if piece or delta.content or delta.tool_calls:
+                last_piece = time.monotonic()
+            if time.monotonic() - last_piece > float(config["stall"]):
+                # A server can keep the connection alive with empty pieces while it produces nothing: NoLlama sends one every 15 s, also when its generation has hung, so the read never times out [OBSERVED 2026-12-12 by the bench session: five attempts waited an hour each]. Raised as a timeout so that send gives the request up and sends it again, as for silence.
+                raise TimeoutError("only empty pieces for %s s" % config["stall"])
         try:
             completion = stream.get_final_completion()
         except openai.LengthFinishReasonError as error:

@@ -63,9 +63,10 @@ One section of `nopilot.ini` per endpoint. `profile` under `[default]` chooses o
 | `base_url`, `model`, `api_key` | The endpoint. Local Ollama needs no key. |
 | `api` | `chat` (default) for `/chat/completions`, `responses` for OpenAI's `/responses`, `copilot` for GitHub's Copilot SDK. |
 | `effort` | Reasoning effort, passed on as the endpoint names it. |
-| `extra` | A JSON object merged into every request, for what one provider wants and others do not know. Provider quirks live here and not in the code. |
+| `extra` | A JSON object merged into every request, for what one provider wants and others do not know. Provider quirks live here and not in the code. `"seed": "fresh"` is sent as a new random number with every request. |
 | `price` | `input,cached,output` in USD per million tokens, for the meter. Left out where the provider reports the cost itself. |
 | `silence` | Seconds without anything arriving before a request is given up and sent again. 180 unless given. |
+| `stall` | With `api = chat`: seconds in which pieces arrive but none holds thinking, text or a call, before the request is given up and sent again. 600 unless given. For a server that keeps the connection open with empty pieces, also when it has hung. |
 | `max_steps` | Model steps before the session is stopped. 200 unless given. |
 | `overlay` | `apply` (default) or `off`, which runs straight in the project with no undo. |
 | `python_env` | Where the model's Python toolbox is; `off` leaves it out. |
@@ -129,7 +130,7 @@ Changes to what the model is told count only with numbers. The bench is seven bu
 
 ## Test without a model
 
-`tests/test_undo.py` runs the harness against a scripted endpoint of its own: turns, undo, your edits between turns, empty answers, the stream and its silence limit, the thinking sent back. A few seconds, no model.
+`tests/test_undo.py` runs the harness against a scripted endpoint of its own: turns, undo, your edits between turns, empty answers, the stream and its silence and stall limits, the thinking sent back. A few seconds, no model.
 
 ## Licence
 

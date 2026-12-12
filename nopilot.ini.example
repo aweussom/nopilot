@@ -46,3 +46,7 @@ base_url = http://127.0.0.1:11435/v1
 model = Qwen3-Coder-30B-A3B-Instruct@GPU
 # NoLlama's default is 4,096 answer tokens, thinking included. For a model that thinks, send more, and leave room for the prompt in the pool:
 # extra = {"max_tokens": 16384}
+# NoLlama sends an empty piece every 15 s while a request waits, so silence never runs out there; stall (600 s unless given) is what ends a request that gets nothing else. Reading in 120,000 uncached tokens is estimated at 3 to 5 minutes on an Arc Pro B60.
+# stall = 600
+# NoLlama decodes greedily unless a temperature is sent, and then starts every request from seed 0 unless a seed is sent. "seed": "fresh" makes the harness send a new one with each request:
+# extra = {"max_tokens": 16384, "temperature": 1, "top_p": 0.95, "seed": "fresh"}

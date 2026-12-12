@@ -27,6 +27,7 @@ TURN_ONE = ("echo changed > a.txt; rm b.txt; echo new > c.txt; rm -rf d; mkdir d
 
 
 LAST_ASKED = {}
+SEEDS = []
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -37,6 +38,7 @@ class Handler(BaseHTTPRequestHandler):
         asked = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         LAST_ASKED.clear()
         LAST_ASKED.update(asked)
+        SEEDS.append(asked.get("seed"))
         entry = SCRIPT.pop(0)
         if entry == "stall":
             # Start an answer and then say nothing, to see the harness give up on the silence and ask again.
@@ -46,6 +48,19 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(b'data: {"id": "c1", "object": "chat.completion.chunk", "created": 1, "model": "scripted", "choices": [{"index": 0, "delta": {"role": "assistant", "reasoning": "hm"}}]}\n\n')
             self.wfile.flush()
             time.sleep(6)
+            return
+        if entry == "heartbeat":
+            # Start an answer and then send only empty pieces, as a server does that keeps the connection open while its generation has hung.
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.end_headers()
+            try:
+                for count in range(16):
+                    self.wfile.write(b'data: {"id": "c1", "object": "chat.completion.chunk", "created": 1, "model": "scripted", "choices": [{"index": 0, "delta": {"role": "assistant", "content": ""}}]}\n\n')
+                    self.wfile.flush()
+                    time.sleep(0.5)
+            except OSError:
+                pass
             return
         message = {"role": "assistant", "content": "done"}
         if isinstance(entry, dict):
@@ -241,6 +256,15 @@ with open(os.path.join(project, ".nopilot", "latest", "meter.log"), encoding="ut
 with open(os.path.join(project, ".nopilot", "latest", "transcript.log"), encoding="utf-8") as f:
     check("the thinking is in transcript.log", "===== thinking\nthinking\n" in f.read(), True)
 
+# "seed": "fresh" in extra becomes a new number with every request; without it no seed is sent.
+check("no seed is sent unless asked for", set(SEEDS), {None})
+project = make_project()
+os.environ["NOPILOT_EXTRA"] = '{"seed": "fresh"}'
+del SEEDS[:]
+nopilot(project, ["-p"], "task", ["echo changed > a.txt", "echo again > a.txt", None])
+del os.environ["NOPILOT_EXTRA"]
+check("a fresh seed is a number, and a new one with every request", (len(SEEDS), all(isinstance(seed, int) for seed in SEEDS), len(set(SEEDS))), (3, True, 3))
+
 # A stream that goes silent is given up after the limit and the request is sent again.
 project = make_project()
 os.environ["NOPILOT_SILENCE"] = "2"
@@ -250,6 +274,15 @@ del os.environ["NOPILOT_SILENCE"]
 with open(os.path.join(project, "a.txt"), encoding="utf-8") as f:
     check("a silent stream is given up and asked again", f.read(), "changed\n")
 check("and that is said on stderr", "no answer from the endpoint" in output, True)
+
+# A stream of nothing but empty pieces is given up after the stall limit, although the silence limit never runs out, and the request is sent again.
+project = make_project()
+os.environ["NOPILOT_STALL"] = "2"
+output = nopilot(project, ["-p"], "task", ["heartbeat", "echo changed > a.txt", None])
+del os.environ["NOPILOT_STALL"]
+with open(os.path.join(project, "a.txt"), encoding="utf-8") as f:
+    check("a stream of only empty pieces is given up and asked again", f.read(), "changed\n")
+check("and that is said on stderr", "only empty pieces for 2 s" in output, True)
 
 print("%d failed" % len(FAILED))
 sys.exit(1 if FAILED else 0)
